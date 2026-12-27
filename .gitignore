@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Capacitor generated native projects & web staging
+android/
+ios/
+www/
+capacitor.config.json
+
+# APK / AAB build outputs
+build-output/
+*.apk
+*.aab
+
+# Logs & OS files
+npm-debug.log*
+.DS_Store
+Thumbs.db

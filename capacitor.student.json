@@ -1,0 +1,13 @@
+{
+  "appId": "com.superstudylibrary.student",
+  "appName": "SSL Student",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "backgroundColor": "#4F46E5"
+  }
+}

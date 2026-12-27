@@ -1,0 +1,13 @@
+{
+  "appId": "com.superstudylibrary.admin",
+  "appName": "SSL Admin",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "backgroundColor": "#0F172A"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "super-study-library-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Capacitor 6 Android cloud build wrapper for Super Study Library (SSL Admin & SSL Student APKs)",
+  "scripts": {
+    "prepare:admin": "node scripts/prepare-flavor.mjs admin",
+    "prepare:student": "node scripts/prepare-flavor.mjs student",
+    "patch:admin": "node scripts/patch-android.mjs admin",
+    "patch:student": "node scripts/patch-android.mjs student",
+    "sync:admin": "npm run prepare:admin && npx cap sync android",
+    "sync:student": "npm run prepare:student && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}

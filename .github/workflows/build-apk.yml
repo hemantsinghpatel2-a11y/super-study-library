@@ -1,0 +1,96 @@
+name: Build Android APKs (Admin & Student)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-apks:
+    name: Build SSL Admin & SSL Student APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Install Pillow for Android launcher icon generation
+        run: python3 -m pip install --quiet pillow
+
+      - name: Install Capacitor dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Prepare output directory
+        run: mkdir -p build-output
+
+      # ------------------------------------------------------------------
+      # 1. Build Super Study Admin APK (com.superstudylibrary.admin)
+      # ------------------------------------------------------------------
+      - name: Build Super Study Admin APK
+        run: |
+          rm -rf android
+          node scripts/prepare-flavor.mjs admin
+          npx cap add android
+          python3 scripts/generate-icons.py admin
+          npx cap sync android
+          node scripts/patch-android.mjs admin
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cd ..
+          cp android/app/build/outputs/apk/debug/app-debug.apk build-output/Super-Study-Admin.apk
+          ls -lh build-output/Super-Study-Admin.apk
+
+      # ------------------------------------------------------------------
+      # 2. Build Super Study Student APK (com.superstudylibrary.student)
+      # ------------------------------------------------------------------
+      - name: Build Super Study Student APK
+        run: |
+          rm -rf android
+          node scripts/prepare-flavor.mjs student
+          npx cap add android
+          python3 scripts/generate-icons.py student
+          npx cap sync android
+          node scripts/patch-android.mjs student
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cd ..
+          cp android/app/build/outputs/apk/debug/app-debug.apk build-output/Super-Study-Student.apk
+          ls -lh build-output/Super-Study-Student.apk
+
+      # ------------------------------------------------------------------
+      # 3. Upload both APKs as separate downloadable artifacts
+      # ------------------------------------------------------------------
+      - name: Upload Super Study Admin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Super-Study-Admin-APK
+          path: build-output/Super-Study-Admin.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Super Study Student APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Super-Study-Student-APK
+          path: build-output/Super-Study-Student.apk
+          if-no-files-found: error
+          retention-days: 30
