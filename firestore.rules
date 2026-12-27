@@ -22,7 +22,7 @@ service cloud.firestore {
     function isAdmin() {
       return request.auth != null &&
              request.auth.token.email != null &&
-             request.auth.token.email == 'YOUR_ADMIN_EMAIL_HERE';
+             request.auth.token.email == 'hemantsinghpatel2@gmail.com';
     }
 
     function isTenDigitMobile(docId) {
