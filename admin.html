@@ -500,8 +500,43 @@ function buildDefaultState() {
   ];
 
   const deskRequests = [
-    { id: 'REQ-DEMO-1', branchId: 'BR-KUPDA', studentId: 'LIB-2026-002', studentName: 'Priya Patel', seatNumber: 'A-01', type: 'Seat Change', message: 'Could I shift to a corner AC seat next month if A-04 opens up?', status: 'Pending', adminReply: '', createdAt: Date.now() - 4000000, updatedAt: Date.now() - 4000000 }
+    { id: 'REQ-DEMO-1', branchId: 'BR-KUPDA', studentId: 'LIB-2026-002', studentName: 'Priya Patel', seatNumber: 'A-01', type: 'Seat/Desk', message: 'Could I shift to a corner AC seat next month if A-04 opens up?', status: 'Pending', adminReply: '', createdAt: Date.now() - 4000000, updatedAt: Date.now() - 4000000, isDeleted: false }
   ];
+
+  const makeSvgBanner = (title, sub, c1, c2) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs><rect width="960" height="400" rx="32" fill="url(#g)"/><circle cx="850" cy="60" r="160" fill="rgba(255,255,255,0.09)"/><circle cx="120" cy="370" r="140" fill="rgba(255,255,255,0.07)"/><text x="64" y="175" font-family="Inter,Arial,sans-serif" font-size="48" font-weight="800" fill="#ffffff">${esc(title)}</text><text x="64" y="232" font-family="Inter,Arial,sans-serif" font-size="24" font-weight="500" fill="rgba(255,255,255,0.88)">${esc(sub)}</text><rect x="64" y="275" width="220" height="48" rx="24" fill="rgba(255,255,255,0.2)"/><text x="174" y="307" text-anchor="middle" font-family="Inter,Arial,sans-serif" font-size="18" font-weight="700" fill="#ffffff">Super Study Library</text></svg>`;
+    return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+  };
+
+  const nowTs = Date.now();
+  const banners = [
+    {
+      id: 'BAN-DEMO-1',
+      title: 'Welcome to Super Study Library',
+      branchId: 'ALL',
+      clickUrl: '',
+      order: 1,
+      active: true,
+      imageData: makeSvgBanner('Focus Better Every Day', 'Silent AC Reading Halls • High-Speed Fiber • Mock Tests', '#4F46E5', '#7C3AED'),
+      createdAt: nowTs - 7200000,
+      updatedAt: nowTs - 7200000,
+      isDeleted: false
+    },
+    {
+      id: 'BAN-DEMO-2',
+      title: 'Weekly Live CBT Mock Tests',
+      branchId: 'ALL',
+      clickUrl: '',
+      order: 2,
+      active: true,
+      imageData: makeSvgBanner('Live Mock Tests & Ranks', 'Attempt Tests • Check Percentile • Review Mistakes', '#0F172A', '#3730A3'),
+      createdAt: nowTs - 3600000,
+      updatedAt: nowTs - 3600000,
+      isDeleted: false
+    }
+  ];
+
+  const stamp = (arr) => arr.map(x => ({ ...x, updatedAt: Number(x.updatedAt || nowTs), isDeleted: !!x.isDeleted }));
 
   return {
     settings: {
@@ -513,23 +548,110 @@ function buildDefaultState() {
       lastSyncAt: null,
       whatsappCredits: { total: 50, used: 0 }
     },
-    branches,
-    seats,
-    students,
-    receipts,
-    expenses,
-    enquiries,
-    tests,
-    testAttempts,
-    materials,
-    notices,
-    deskRequests
+    branches: stamp(branches),
+    seats: stamp(seats),
+    students: stamp(students),
+    receipts: stamp(receipts),
+    expenses: stamp(expenses),
+    enquiries: stamp(enquiries),
+    tests: stamp(tests),
+    testAttempts: stamp(testAttempts),
+    materials: stamp(materials),
+    notices: stamp(notices),
+    deskRequests: stamp(deskRequests),
+    banners: stamp(banners)
   };
 }
 
 // =============================================================================
-// STATE LOAD / SAVE
+// STATE LOAD / SAVE, SOFT-DELETE & PRE-SYNC AUTO BACKUP (UNDO)
 // =============================================================================
+const SYNC_BACKUP_META_KEY = 'ssl_admin_sync_backup_meta_v1';
+const SYNC_BACKUP_LS_KEY = 'ssl_admin_sync_backup_ls_v1';
+const SYNC_BACKUP_IDB_KEY = 'sync_backup_latest';
+
+function activeOnly(list) {
+  return (list || []).filter(x => x && !x.isDeleted);
+}
+
+function ensureRecordMeta(arr, fallbackTs = Date.now()) {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(item => ({
+    ...item,
+    updatedAt: Number(item.updatedAt || item.createdAt || item.submittedAt || fallbackTs),
+    isDeleted: !!item.isDeleted
+  }));
+}
+
+function getBackupMeta() {
+  try {
+    return JSON.parse(localStorage.getItem(SYNC_BACKUP_META_KEY) || 'null');
+  } catch (e) { return null; }
+}
+
+async function savePreSyncBackup(reason = 'Pre-Sync Snapshot') {
+  const createdAt = Date.now();
+  const label = nowISTString();
+  const snap = JSON.stringify(state);
+  const meta = {
+    id: 'BKP-' + createdAt,
+    reason,
+    createdAt,
+    label,
+    students: activeOnly(state.students).length,
+    receipts: activeOnly(state.receipts).length,
+    banners: activeOnly(state.banners).length,
+    storage: 'idb'
+  };
+  try {
+    await idbPut(SYNC_BACKUP_IDB_KEY, snap);
+    await idbPut('sync_backup_' + createdAt, snap);
+  } catch (e) {
+    console.warn('IDB backup fallback to localStorage:', e);
+    meta.storage = 'ls';
+  }
+  try {
+    // Also mirror to localStorage when small enough for instant fallback
+    if (snap.length < 2500000) {
+      localStorage.setItem(SYNC_BACKUP_LS_KEY, snap);
+      if (meta.storage !== 'idb') meta.storage = 'ls';
+    }
+    localStorage.setItem(SYNC_BACKUP_META_KEY, JSON.stringify(meta));
+  } catch (e) {
+    console.warn('Backup localStorage meta warning:', e);
+    localStorage.setItem(SYNC_BACKUP_META_KEY, JSON.stringify({ ...meta, storage: 'idb' }));
+  }
+  return meta;
+}
+
+async function restoreLastSyncBackup() {
+  const meta = getBackupMeta();
+  if (!meta) return showToast('No pre-sync backup snapshot available yet.', 'warning');
+  if (!confirm(`Restore backup from ${meta.label} (${meta.reason})? This will undo changes since that sync.`)) return;
+  try {
+    let raw = await idbGet(SYNC_BACKUP_IDB_KEY);
+    if (!raw) raw = localStorage.getItem(SYNC_BACKUP_LS_KEY);
+    if (!raw) return showToast('Backup payload could not be found.', 'error');
+    const parsed = JSON.parse(raw);
+    const def = buildDefaultState();
+    state = normalizeState({ ...def, ...parsed, settings: { ...def.settings, ...(parsed.settings || {}) } });
+    saveLocalState();
+    render();
+    if (document.getElementById('cloudModalContent')) openCloudModal();
+    showToast(`Restored backup from ${meta.label} ✓`, 'success');
+  } catch (e) {
+    showToast('Restore failed: ' + e.message, 'error');
+  }
+}
+
+function normalizeState(obj) {
+  const fallback = 1; // Older records without updatedAt lose cleanly to newer timestamped edits
+  const keys = ['branches','seats','students','receipts','expenses','enquiries','tests','testAttempts','materials','notices','deskRequests','banners'];
+  const out = { ...obj };
+  keys.forEach(k => { out[k] = ensureRecordMeta(out[k] || [], fallback); });
+  return out;
+}
+
 let state = loadState();
 let currentTab = 'overview';
 let selectedBranchId = 'ALL';
@@ -537,6 +659,7 @@ let studentSearch = '';
 let studentStatusFilter = 'all';
 let materialKindFilter = 'all';
 let leaderboardTestFilter = 'ALL';
+let requestStatusFilter = 'Pending';
 let chartRevenue = null;
 let chartOccupancy = null;
 
@@ -546,10 +669,15 @@ function loadState() {
     if (raw) {
       const parsed = JSON.parse(raw);
       const def = buildDefaultState();
-      return { ...def, ...parsed, settings: { ...def.settings, ...(parsed.settings || {}) } };
+      return normalizeState({
+        ...def,
+        ...parsed,
+        banners: Array.isArray(parsed.banners) ? parsed.banners : def.banners,
+        settings: { ...def.settings, ...(parsed.settings || {}) }
+      });
     }
   } catch (e) { console.warn('Failed reading local state:', e); }
-  return buildDefaultState();
+  return normalizeState(buildDefaultState());
 }
 
 function saveLocalState() {
@@ -557,35 +685,39 @@ function saveLocalState() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (e) {
     console.warn('localStorage quota warning:', e);
-    showToast('Browser storage nearly full. Consider using Drive URLs for PDFs.', 'warning');
+    showToast('Browser storage nearly full. Consider compressing banners or using Drive URLs for PDFs.', 'warning');
   }
   mirrorSharedLocalSnapshot();
 }
 
 function mirrorSharedLocalSnapshot() {
-  // Mirrors sanitized + student-accessible data for zero-config same-browser local testing
+  // Mirrors sanitized + non-deleted student-accessible data for zero-config local testing
   try {
-    const sanitizedSeats = state.seats.map(s => ({
+    const sanitizedSeats = activeOnly(state.seats).map(s => ({
       id: s.id, label: s.label, branchId: s.branchId, zone: s.zone,
-      status: s.status, shift: s.shift, reservedNote: s.reservedNote || ''
+      status: s.status, shift: s.shift, reservedNote: s.reservedNote || '',
+      updatedAt: s.updatedAt || 0, isDeleted: false
     }));
-    const branchWifi = state.branches.map(b => ({
-      branchId: b.id, wifiName: b.wifiName || '', wifiPassword: b.wifiPassword || '', rules: b.rules || ''
+    const branchWifi = activeOnly(state.branches).map(b => ({
+      branchId: b.id, wifiName: b.wifiName || '', wifiPassword: b.wifiPassword || '', rules: b.rules || '',
+      updatedAt: b.updatedAt || 0
     }));
-    const publicBranches = state.branches.map(b => ({
+    const publicBranches = activeOnly(state.branches).map(b => ({
       id: b.id, name: b.name, code: b.code, address: b.address,
-      seatCapacity: b.seatCapacity, manager: b.manager, phone: b.phone
+      seatCapacity: b.seatCapacity, manager: b.manager, phone: b.phone,
+      updatedAt: b.updatedAt || 0, isDeleted: false
     }));
     localStorage.setItem(SHARED_PREFIX + 'branches', JSON.stringify(publicBranches));
     localStorage.setItem(SHARED_PREFIX + 'wifi', JSON.stringify(branchWifi));
     localStorage.setItem(SHARED_PREFIX + 'seats', JSON.stringify(sanitizedSeats));
-    localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(state.students));
-    localStorage.setItem(SHARED_PREFIX + 'notices', JSON.stringify(state.notices));
-    localStorage.setItem(SHARED_PREFIX + 'tests', JSON.stringify(state.tests));
-    localStorage.setItem(SHARED_PREFIX + 'attempts', JSON.stringify(state.testAttempts));
-    localStorage.setItem(SHARED_PREFIX + 'materials', JSON.stringify(state.materials));
-    localStorage.setItem(SHARED_PREFIX + 'receipts', JSON.stringify(state.receipts));
-    localStorage.setItem(SHARED_PREFIX + 'requests', JSON.stringify(state.deskRequests));
+    localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(activeOnly(state.students)));
+    localStorage.setItem(SHARED_PREFIX + 'notices', JSON.stringify(activeOnly(state.notices)));
+    localStorage.setItem(SHARED_PREFIX + 'tests', JSON.stringify(activeOnly(state.tests)));
+    localStorage.setItem(SHARED_PREFIX + 'attempts', JSON.stringify(activeOnly(state.testAttempts)));
+    localStorage.setItem(SHARED_PREFIX + 'materials', JSON.stringify(activeOnly(state.materials)));
+    localStorage.setItem(SHARED_PREFIX + 'receipts', JSON.stringify(activeOnly(state.receipts)));
+    localStorage.setItem(SHARED_PREFIX + 'requests', JSON.stringify(activeOnly(state.deskRequests)));
+    localStorage.setItem(SHARED_PREFIX + 'banners', JSON.stringify(activeOnly(state.banners).filter(b => b.active !== false).sort((a, b) => (Number(a.order ?? 99) - Number(b.order ?? 99)))));
     localStorage.setItem(SHARED_PREFIX + 'meta', JSON.stringify({
       libraryName: state.settings.libraryName,
       adminPhone: state.settings.adminPhone
@@ -735,10 +867,55 @@ const CloudBridge = {
     );
   },
 
+  // Timestamp-based Smart Merge: compares updatedAt per document so newer changes always win
+  smartMergeCollection(localList, remoteList, keyFn = (x) => String(x.id)) {
+    const map = new Map();
+    const toPush = [];
+    let pulledNewer = 0;
+
+    for (const loc of (localList || [])) {
+      if (!loc) continue;
+      const k = keyFn(loc);
+      if (!k) continue;
+      map.set(k, { ...loc, updatedAt: Number(loc.updatedAt || 0), isDeleted: !!loc.isDeleted });
+    }
+
+    const remoteKeys = new Set();
+    for (const rem of (remoteList || [])) {
+      if (!rem) continue;
+      const k = keyFn(rem);
+      if (!k) continue;
+      remoteKeys.add(k);
+      const remTs = Number(rem.updatedAt || 0);
+      const loc = map.get(k);
+      if (!loc) {
+        map.set(k, { ...rem, updatedAt: remTs, isDeleted: !!rem.isDeleted });
+        pulledNewer++;
+      } else {
+        const locTs = Number(loc.updatedAt || 0);
+        if (remTs > locTs) {
+          map.set(k, { ...loc, ...rem, updatedAt: remTs, isDeleted: !!rem.isDeleted });
+          pulledNewer++;
+        } else if (locTs > remTs) {
+          toPush.push(loc);
+        }
+      }
+    }
+
+    for (const [k, loc] of map.entries()) {
+      if (!remoteKeys.has(k)) {
+        toPush.push(loc);
+      }
+    }
+
+    return { merged: Array.from(map.values()), toPush, pulledNewer };
+  },
+
   async pushDoc(col, docId, data, merge = true) {
     if (!this.connected || !this.db || this.applyingRemote) return false;
     try {
-      await this.db.collection(col).doc(String(docId)).set({ ...data, updatedAt: Date.now() }, { merge });
+      const ts = Number(data.updatedAt || Date.now());
+      await this.db.collection(col).doc(String(docId)).set({ ...data, updatedAt: ts, isDeleted: !!data.isDeleted }, { merge });
       state.settings.lastSyncAt = nowISTString();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       return true;
@@ -748,37 +925,59 @@ const CloudBridge = {
     }
   },
 
-  async deleteDoc(col, docId) {
+  // Soft-delete preserves a timestamped tombstone so other devices never resurrect deleted items
+  async softDeleteDoc(col, docId, data = {}) {
     if (!this.connected || !this.db || this.applyingRemote) return false;
     try {
-      await this.db.collection(col).doc(String(docId)).delete();
+      const ts = Number(data.updatedAt || Date.now());
+      await this.db.collection(col).doc(String(docId)).set(
+        { ...data, isDeleted: true, deletedAt: ts, updatedAt: ts },
+        { merge: true }
+      );
       state.settings.lastSyncAt = nowISTString();
       return true;
     } catch (e) {
-      console.warn(`Firestore delete failed [${col}/${docId}]:`, e.message);
+      console.warn(`Firestore soft-delete failed [${col}/${docId}]:`, e.message);
       return false;
     }
   },
 
+  async deleteDoc(col, docId) {
+    return this.softDeleteDoc(col, docId);
+  },
+
   sanitizeSeat(s) {
-    return { id: s.id, label: s.label, branchId: s.branchId, zone: s.zone, status: s.status, shift: s.shift, reservedNote: s.reservedNote || '' };
+    return {
+      id: s.id, label: s.label, branchId: s.branchId, zone: s.zone,
+      status: s.status, shift: s.shift, reservedNote: s.reservedNote || '',
+      updatedAt: Number(s.updatedAt || Date.now()), isDeleted: !!s.isDeleted
+    };
   },
 
   sanitizeBranch(b) {
-    return { id: b.id, name: b.name, code: b.code, address: b.address, seatCapacity: b.seatCapacity, manager: b.manager, phone: b.phone };
+    return {
+      id: b.id, name: b.name, code: b.code, address: b.address,
+      seatCapacity: b.seatCapacity, manager: b.manager, phone: b.phone,
+      updatedAt: Number(b.updatedAt || Date.now()), isDeleted: !!b.isDeleted
+    };
   },
 
   async pushBranch(b) {
-    await this.pushDoc('branches', b.id, this.sanitizeBranch(b));
-    await this.pushDoc('branch_wifi', b.id, { branchId: b.id, wifiName: b.wifiName || '', wifiPassword: b.wifiPassword || '', rules: b.rules || '' });
+    const ts = Number(b.updatedAt || Date.now());
+    await this.pushDoc('branches', b.id, { ...this.sanitizeBranch(b), updatedAt: ts });
+    await this.pushDoc('branch_wifi', b.id, {
+      branchId: b.id, wifiName: b.wifiName || '', wifiPassword: b.wifiPassword || '', rules: b.rules || '',
+      updatedAt: ts, isDeleted: !!b.isDeleted
+    });
   },
 
   async pushStudent(s, oldMobile = null) {
     const mobile = normalizeMobile(s.mobile);
+    const ts = Number(s.updatedAt || Date.now());
     if (oldMobile && oldMobile !== mobile) {
-      await this.deleteDoc('students', oldMobile);
+      await this.softDeleteDoc('students', oldMobile, { id: s.id, mobile: oldMobile, isActiveAccount: false, updatedAt: ts });
     }
-    await this.pushDoc('students', mobile, { ...s, mobile });
+    await this.pushDoc('students', mobile, { ...s, mobile, updatedAt: ts, isDeleted: !!s.isDeleted });
   },
 
   async pushSeat(s) {
@@ -800,92 +999,119 @@ const CloudBridge = {
   async deleteMaterialChunks(materialId, chunkCount) {
     if (!this.connected || !this.db) return;
     for (let i = 0; i < (chunkCount || 0); i++) {
-      await this.deleteDoc('material_chunks', `${materialId}_${i}`);
+      try { await this.db.collection('material_chunks').doc(`${materialId}_${i}`).delete(); } catch (e) {}
     }
   },
 
+  // Safe timestamp-based Smart Merge Sync (replaces blind overwrite Push All)
   async pushAllLocalData() {
     if (!this.connected || !this.db) {
       showToast('Paste your FIREBASE_CONFIG first to sync to the cloud.', 'warning');
       return;
     }
-    showToast('Migrating all data to Firestore...', 'success');
-    try {
-      let count = 0;
-      const tasks = [];
-      state.branches.forEach(b => tasks.push(this.pushBranch(b)));
-      state.seats.forEach(s => tasks.push(this.pushSeat(s)));
-      state.students.forEach(s => tasks.push(this.pushStudent(s)));
-      state.receipts.forEach(r => tasks.push(this.pushDoc('receipts', r.id, r)));
-      state.expenses.forEach(x => tasks.push(this.pushDoc('admin_expenses', x.id, x)));
-      state.enquiries.forEach(q => tasks.push(this.pushDoc('admin_enquiries', q.id, q)));
-      state.tests.forEach(t => tasks.push(this.pushDoc('tests', t.id, t)));
-      state.testAttempts.forEach(a => tasks.push(this.pushDoc('test_attempts', a.id, a)));
-      state.materials.forEach(m => tasks.push(this.pushDoc('materials', m.id, m)));
-      state.notices.forEach(n => tasks.push(this.pushDoc('notices', n.id, n)));
-      state.deskRequests.forEach(r => tasks.push(this.pushDoc('desk_requests', r.id, r)));
-      tasks.push(this.pushDoc('admin_settings', 'main', state.settings));
-
-      // Execute in chunks of 15 to avoid overwhelming connection
-      for (let i = 0; i < tasks.length; i += 15) {
-        const res = await Promise.all(tasks.slice(i, i + 15));
-        count += res.length;
-      }
-      state.settings.lastSyncAt = nowISTString();
-      saveLocalState();
-      showToast(`Cloud sync complete! Pushed ${count} records to Firestore.`);
-      if (document.getElementById('cloudModalContent')) openCloudModal();
-    } catch (e) {
-      showToast('Cloud push error: ' + e.message, 'error');
-    }
+    await savePreSyncBackup('Before Smart Push Sync');
+    showToast('Backup saved. Running Smart Merge Push...', 'info');
+    return this.runSmartSync('push');
   },
 
+  // Safe timestamp-based Smart Merge Pull (replaces blind overwrite Pull Latest)
   async pullAllFromCloud() {
     if (!this.connected || !this.db) {
       showToast('Firebase is not configured yet.', 'warning');
       return;
     }
+    await savePreSyncBackup('Before Smart Pull Sync');
+    showToast('Backup saved. Running Smart Merge Pull...', 'info');
+    return this.runSmartSync('pull');
+  },
+
+  async runSmartSync(mode = 'push') {
     this.applyingRemote = true;
     try {
       const fetchCol = async (name) => {
         try {
           const snap = await this.db.collection(name).get();
           return snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        } catch (e) { console.warn(`Pull ${name} skipped:`, e.message); return null; }
+        } catch (e) { console.warn(`Sync fetch ${name} skipped:`, e.message); return null; }
       };
-      const [branches, wifi, seats, students, receipts, expenses, enquiries, tests, attempts, materials, notices, requests] = await Promise.all([
+
+      const [rBranches, rWifi, rSeats, rStudents, rReceipts, rExpenses, rEnquiries, rTests, rAttempts, rMaterials, rNotices, rRequests, rBanners] = await Promise.all([
         fetchCol('branches'), fetchCol('branch_wifi'), fetchCol('seat_map'),
         fetchCol('students'), fetchCol('receipts'), fetchCol('admin_expenses'),
         fetchCol('admin_enquiries'), fetchCol('tests'), fetchCol('test_attempts'),
-        fetchCol('materials'), fetchCol('notices'), fetchCol('desk_requests')
+        fetchCol('materials'), fetchCol('notices'), fetchCol('desk_requests'),
+        fetchCol('banners')
       ]);
 
-      if (branches && branches.length) {
+      const pushTasks = [];
+      let pulledTotal = 0;
+
+      // Branches + Wi-Fi merge
+      if (rBranches !== null) {
         const wifiMap = {};
-        (wifi || []).forEach(w => { wifiMap[w.branchId || w.id] = w; });
-        state.branches = branches.map(b => ({ ...b, ...(wifiMap[b.id] || {}) }));
+        (rWifi || []).forEach(w => { wifiMap[w.branchId || w.id] = w; });
+        const hydratedBranches = rBranches.map(b => ({ ...b, ...(wifiMap[b.id] || {}), id: b.id }));
+        const m = this.smartMergeCollection(state.branches, hydratedBranches);
+        state.branches = m.merged;
+        pulledTotal += m.pulledNewer;
+        if (mode === 'push') m.toPush.forEach(b => pushTasks.push(() => this.pushBranch(b)));
       }
-      if (seats && seats.length) {
+
+      // Students merge keyed by 10-digit mobile
+      if (rStudents !== null) {
+        const m = this.smartMergeCollection(state.students, rStudents, s => normalizeMobile(s.mobile || s.id));
+        state.students = m.merged;
+        pulledTotal += m.pulledNewer;
+        if (mode === 'push') m.toPush.forEach(s => pushTasks.push(() => this.pushStudent(s)));
+      }
+
+      // Seats merge (preserve studentId binding locally)
+      if (rSeats !== null) {
         const studentBySeat = {};
-        (students || state.students).forEach(s => { if (s.seatNumber) studentBySeat[s.seatNumber] = s.id; });
-        state.seats = seats.map(s => ({ ...s, studentId: s.status === 'occupied' ? (studentBySeat[s.id] || null) : null }));
+        activeOnly(state.students).forEach(s => { if (s.seatNumber) studentBySeat[s.seatNumber] = s.id; });
+        const hydratedSeats = rSeats.map(s => ({ ...s, studentId: s.status === 'occupied' ? (studentBySeat[s.id] || null) : null }));
+        const m = this.smartMergeCollection(state.seats, hydratedSeats);
+        state.seats = m.merged;
+        pulledTotal += m.pulledNewer;
+        if (mode === 'push') m.toPush.forEach(s => pushTasks.push(() => this.pushSeat(s)));
       }
-      if (students && students.length) state.students = students;
-      if (receipts) state.receipts = receipts.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-      if (expenses) state.expenses = expenses.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-      if (enquiries) state.enquiries = enquiries;
-      if (tests && tests.length) state.tests = tests;
-      if (attempts) state.testAttempts = attempts.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
-      if (materials) state.materials = materials;
-      if (notices) state.notices = notices.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      if (requests) state.deskRequests = requests.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      const mergeStandard = (stateKey, colName, remoteArr, sortFn) => {
+        if (remoteArr === null) return;
+        const m = this.smartMergeCollection(state[stateKey], remoteArr);
+        state[stateKey] = sortFn ? m.merged.sort(sortFn) : m.merged;
+        pulledTotal += m.pulledNewer;
+        if (mode === 'push') m.toPush.forEach(item => pushTasks.push(() => this.pushDoc(colName, item.id, item)));
+      };
+
+      mergeStandard('receipts', 'receipts', rReceipts, (a, b) => (b.date || '').localeCompare(a.date || ''));
+      mergeStandard('expenses', 'admin_expenses', rExpenses, (a, b) => (b.date || '').localeCompare(a.date || ''));
+      mergeStandard('enquiries', 'admin_enquiries', rEnquiries);
+      mergeStandard('tests', 'tests', rTests);
+      mergeStandard('testAttempts', 'test_attempts', rAttempts, (a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+      mergeStandard('materials', 'materials', rMaterials);
+      mergeStandard('notices', 'notices', rNotices, (a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      mergeStandard('deskRequests', 'desk_requests', rRequests, (a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      mergeStandard('banners', 'banners', rBanners, (a, b) => (Number(a.order ?? 99) - Number(b.order ?? 99)));
+
+      // Execute pushes strictly outside applyingRemote guard
+      this.applyingRemote = false;
+      let pushedTotal = 0;
+      if (mode === 'push' && pushTasks.length) {
+        for (let i = 0; i < pushTasks.length; i += 12) {
+          await Promise.all(pushTasks.slice(i, i + 12).map(fn => fn()));
+          pushedTotal += Math.min(12, pushTasks.length - i);
+        }
+        await this.pushDoc('admin_settings', 'main', { ...state.settings, updatedAt: Date.now() });
+      }
 
       state.settings.lastSyncAt = nowISTString();
       saveLocalState();
       render();
-      showToast('Pulled latest records from Firestore ✓');
+      if (document.getElementById('cloudModalContent')) openCloudModal();
+      showToast(`Smart Sync ✓ — Kept ${pulledTotal} newer cloud, Pushed ${pushedTotal} newer local (0 wiped)`, 'success');
     } catch (e) {
-      showToast('Pull failed: ' + e.message, 'error');
+      showToast('Smart Sync error: ' + e.message, 'error');
     } finally {
       this.applyingRemote = false;
     }
@@ -923,8 +1149,9 @@ const NAV_ITEMS = [
   { id: 'fees', label: 'Fees & Expenses', icon: 'indian-rupee' },
   { id: 'tests', label: 'Mock Tests & Ranks', icon: 'clipboard-list' },
   { id: 'materials', label: 'PDFs, Notes & Videos', icon: 'file-text' },
+  { id: 'banners', label: 'Banners / Posters', icon: 'image' },
   { id: 'notices', label: 'Notices & Slides', icon: 'megaphone' },
-  { id: 'requests', label: 'Desk Requests', icon: 'inbox' },
+  { id: 'requests', label: 'Pending Issues', icon: 'inbox' },
   { id: 'settings', label: 'Settings & Cloud', icon: 'settings' }
 ];
 
@@ -955,17 +1182,19 @@ function toggleDarkMode() {
 }
 
 function byBranch(list) {
-  if (selectedBranchId === 'ALL') return list;
-  return list.filter(x => x.branchId === selectedBranchId || x.branchId === 'ALL' || !x.branchId);
+  const clean = activeOnly(list);
+  if (selectedBranchId === 'ALL') return clean;
+  return clean.filter(x => x.branchId === selectedBranchId || x.branchId === 'ALL' || !x.branchId);
 }
 
 function byExactBranch(list) {
-  if (selectedBranchId === 'ALL') return list;
-  return list.filter(x => x.branchId === selectedBranchId);
+  const clean = activeOnly(list);
+  if (selectedBranchId === 'ALL') return clean;
+  return clean.filter(x => x.branchId === selectedBranchId);
 }
 
 function updatePendingBadge() {
-  const pending = state.deskRequests.filter(r => r.status === 'Pending').length;
+  const pending = activeOnly(state.deskRequests).filter(r => r.status === 'Pending').length;
   const hdr = document.getElementById('headerReqBadge');
   if (hdr) {
     hdr.textContent = pending;
@@ -974,7 +1203,7 @@ function updatePendingBadge() {
 }
 
 function renderNav() {
-  const pending = state.deskRequests.filter(r => r.status === 'Pending').length;
+  const pending = activeOnly(state.deskRequests).filter(r => r.status === 'Pending').length;
   document.getElementById('navMenu').innerHTML = NAV_ITEMS.map(item => {
     const active = currentTab === item.id;
     return `
@@ -995,8 +1224,9 @@ function renderNav() {
   }).join('');
 
   const bf = document.getElementById('branchFilter');
+  const activeBranches = activeOnly(state.branches);
   bf.innerHTML = `<option value="ALL">All Branches</option>` +
-    state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+    activeBranches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
   bf.value = selectedBranchId;
 
   document.getElementById('brandTitle').textContent = state.settings.libraryName || 'Super Study Library';
@@ -1008,7 +1238,7 @@ function render() {
   const titleEl = document.getElementById('pageTitle');
   const subEl = document.getElementById('pageSubtitle');
   const main = document.getElementById('mainContent');
-  const bLabel = selectedBranchId === 'ALL' ? `All Branches (${state.branches.length})` : branchName(selectedBranchId);
+  const bLabel = selectedBranchId === 'ALL' ? `All Branches (${activeOnly(state.branches).length})` : branchName(selectedBranchId);
   subEl.textContent = `${bLabel} • ${fmtDate(todayIST())}`;
 
   if (chartRevenue) { chartRevenue.destroy(); chartRevenue = null; }
@@ -1021,9 +1251,10 @@ function render() {
     fees: 'Fees, Receipts & Expense Ledger',
     tests: 'Mock Tests & Live Leaderboard',
     materials: 'Current Affairs PDFs, Notes & Videos',
+    banners: 'Banners & Student Home Posters',
     notices: 'Notices & Live Slide Bar',
-    requests: 'Student Desk Requests',
-    settings: 'Settings, Cloud Bridge & Backup'
+    requests: 'Pending Issues & Desk Requests',
+    settings: 'Settings, Smart Sync & Backup'
   };
   titleEl.textContent = titles[currentTab] || 'Admin Portal';
 
@@ -1034,6 +1265,7 @@ function render() {
     case 'fees': main.innerHTML = viewFees(); break;
     case 'tests': main.innerHTML = viewTests(); break;
     case 'materials': main.innerHTML = viewMaterials(); break;
+    case 'banners': main.innerHTML = viewBanners(); break;
     case 'notices': main.innerHTML = viewNotices(); break;
     case 'requests': main.innerHTML = viewRequests(); break;
     case 'settings': main.innerHTML = viewSettings(); break;
@@ -1042,7 +1274,7 @@ function render() {
 }
 
 // =============================================================================
-// VIEW 1: OVERVIEW DASHBOARD (with Chart.js)
+// VIEW 1: OVERVIEW DASHBOARD (with Chart.js + Expiring Soon Next 5 Days Alert)
 // =============================================================================
 function viewOverview() {
   const studs = byExactBranch(state.students);
@@ -1053,8 +1285,15 @@ function viewOverview() {
 
   const today = todayIST();
   const activeCount = studs.filter(s => getMembershipInfo(s).code === 'active').length;
-  const expiringList = studs.filter(s => getMembershipInfo(s).code === 'expiring');
-  const expiredList = studs.filter(s => getMembershipInfo(s).code === 'expired');
+  const expiringSoon5 = studs.filter(s => {
+    if (s.isActiveAccount === false) return false;
+    const d = calcRemainingDays(s.membershipExpiry);
+    return d >= 0 && d <= 5;
+  });
+  const expiredList = studs.filter(s => {
+    if (s.isActiveAccount === false) return false;
+    return calcRemainingDays(s.membershipExpiry) < 0;
+  });
   const occupiedCount = seats.filter(s => s.status === 'occupied').length;
   const totalRevenue = rcps.reduce((a, b) => a + Number(b.amount || 0), 0);
   const todayRevenue = rcps.filter(r => r.date === today).reduce((a, b) => a + Number(b.amount || 0), 0);
@@ -1062,7 +1301,7 @@ function viewOverview() {
   const netProfit = totalRevenue - totalExpense;
   const occPct = seats.length ? Math.round((occupiedCount / seats.length) * 100) : 0;
 
-  const urgent = [...expiredList, ...expiringList].sort((a, b) => calcRemainingDays(a.membershipExpiry) - calcRemainingDays(b.membershipExpiry)).slice(0, 8);
+  const urgent = [...expiredList, ...expiringSoon5].sort((a, b) => calcRemainingDays(a.membershipExpiry) - calcRemainingDays(b.membershipExpiry));
 
   return `
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -1076,9 +1315,58 @@ function viewOverview() {
       ${quickAction('Add Student', 'user-plus', 'openStudentModal()', 'indigo')}
       ${quickAction('Record Fee', 'receipt', 'openPaymentModal()', 'emerald')}
       ${quickAction('Create Test', 'plus-circle', 'openTestModal()', 'violet')}
-      ${quickAction('Upload PDF', 'upload', 'openMaterialModal()', 'sky')}
+      ${quickAction('Upload Poster', 'image', "switchTab('banners')", 'sky')}
       ${quickAction('Post Notice', 'megaphone', 'openNoticeModal()', 'amber')}
-      ${quickAction(`Requests (${reqs.length})`, 'inbox', "switchTab('requests')", 'rose')}
+      ${quickAction(`Issues (${reqs.length})`, 'inbox', "switchTab('requests')", 'rose')}
+    </div>
+
+    <!-- EXPIRING SOON (NEXT 5 DAYS) ALERT CARD -->
+    <div class="bg-white dark:bg-slate-900 border-2 border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 sm:p-5 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <i data-lucide="alarm-clock" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-extrabold text-sm flex items-center gap-2">Expiring Soon (Next 5 Days) <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">${urgent.length}</span></h3>
+            <p class="text-xs text-slate-500">${expiringSoon5.length} expiring in next 5 days • ${expiredList.length} recently expired</p>
+          </div>
+        </div>
+        <button onclick="switchTab('students')" class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">Manage all →</button>
+      </div>
+      ${urgent.length === 0 ? `<p class="text-xs text-emerald-600 dark:text-emerald-400 font-semibold py-5 text-center bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl">All clear! No memberships expiring in the next 5 days.</p>` : `
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800">
+              <tr><th class="py-2 pr-3">Student</th><th class="py-2 pr-3">Branch / Seat</th><th class="py-2 pr-3">Expiry</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">1-Tap Actions</th></tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+              ${urgent.map(s => {
+                const info = getMembershipInfo(s);
+                return `
+                  <tr>
+                    <td class="py-2.5 pr-3">
+                      <p class="font-bold">${esc(s.name)}</p>
+                      <p class="text-[11px] text-slate-500 font-mono">${esc(normalizeMobile(s.mobile))}</p>
+                    </td>
+                    <td class="py-2.5 pr-3">
+                      <p class="font-semibold">${esc(branchName(s.branchId))}</p>
+                      <p class="text-[11px] text-slate-500 font-mono font-bold">Seat ${esc(s.seatNumber || '—')}</p>
+                    </td>
+                    <td class="py-2.5 pr-3 whitespace-nowrap">${fmtDate(s.membershipExpiry)}</td>
+                    <td class="py-2.5 pr-3 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full font-semibold ${info.badge}">${esc(info.label)}</span></td>
+                    <td class="py-2.5 text-right whitespace-nowrap space-x-1">
+                      <button onclick="sendWhatsAppReminder('${esc(s.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+                        <i data-lucide="message-circle" class="w-3.5 h-3.5"></i><span>WhatsApp</span>
+                      </button>
+                      <button onclick="openPaymentModal('${esc(s.id)}')" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Renew</button>
+                    </td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
     </div>
 
     <div class="grid lg:grid-cols-3 gap-4">
@@ -1100,44 +1388,6 @@ function viewOverview() {
         </div>
         <div class="h-64 relative"><canvas id="occupancyChart"></canvas></div>
       </div>
-    </div>
-
-    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
-      <div class="flex items-center justify-between mb-3">
-        <div>
-          <h3 class="font-bold text-sm">Expiring Soon & Overdue Follow-ups</h3>
-          <p class="text-xs text-slate-500">${expiredList.length} expired • ${expiringList.length} expiring within 7 days</p>
-        </div>
-        <button onclick="switchTab('students')" class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">View all →</button>
-      </div>
-      ${urgent.length === 0 ? `<p class="text-xs text-slate-500 py-6 text-center">All members are active with more than 7 days remaining!</p>` : `
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs">
-            <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800">
-              <tr><th class="py-2 pr-3">Student</th><th class="py-2 pr-3">Seat</th><th class="py-2 pr-3">Expiry</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">Actions</th></tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-              ${urgent.map(s => {
-                const info = getMembershipInfo(s);
-                return `
-                  <tr>
-                    <td class="py-2.5 pr-3">
-                      <p class="font-semibold">${esc(s.name)}</p>
-                      <p class="text-[11px] text-slate-500">${esc(branchName(s.branchId))} • ${esc(s.mobile)}</p>
-                    </td>
-                    <td class="py-2.5 pr-3 font-mono font-bold">${esc(s.seatNumber || '—')}</td>
-                    <td class="py-2.5 pr-3">${fmtDate(s.membershipExpiry)}</td>
-                    <td class="py-2.5 pr-3"><span class="px-2 py-0.5 rounded-full font-semibold ${info.badge}">${esc(info.label)}</span></td>
-                    <td class="py-2.5 text-right whitespace-nowrap space-x-1">
-                      <button onclick="sendWhatsAppReminder('${esc(s.id)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Remind</button>
-                      <button onclick="openPaymentModal('${esc(s.id)}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">Renew</button>
-                    </td>
-                  </tr>`;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>
-      `}
     </div>
   `;
 }
@@ -1184,7 +1434,7 @@ function renderCharts() {
   const txt = isDark ? '#cbd5e1' : '#475569';
   const grid = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(148,163,184,0.25)';
 
-  const targetBranches = selectedBranchId === 'ALL' ? state.branches : state.branches.filter(b => b.id === selectedBranchId);
+  const targetBranches = activeOnly(selectedBranchId === 'ALL' ? state.branches : state.branches.filter(b => b.id === selectedBranchId));
   const revCtx = document.getElementById('revenueChart');
   if (revCtx) {
     chartRevenue = new Chart(revCtx, {
@@ -1192,8 +1442,8 @@ function renderCharts() {
       data: {
         labels: targetBranches.map(b => b.name),
         datasets: [
-          { label: 'Revenue (₹)', data: targetBranches.map(b => state.receipts.filter(r => r.branchId === b.id).reduce((s, r) => s + Number(r.amount || 0), 0)), backgroundColor: '#4F46E5', borderRadius: 8 },
-          { label: 'Expenses (₹)', data: targetBranches.map(b => state.expenses.filter(x => x.branchId === b.id).reduce((s, x) => s + Number(x.amount || 0), 0)), backgroundColor: '#F43F5E', borderRadius: 8 }
+          { label: 'Revenue (₹)', data: targetBranches.map(b => activeOnly(state.receipts).filter(r => r.branchId === b.id).reduce((s, r) => s + Number(r.amount || 0), 0)), backgroundColor: '#4F46E5', borderRadius: 8 },
+          { label: 'Expenses (₹)', data: targetBranches.map(b => activeOnly(state.expenses).filter(x => x.branchId === b.id).reduce((s, x) => s + Number(x.amount || 0), 0)), backgroundColor: '#F43F5E', borderRadius: 8 }
         ]
       },
       options: {
@@ -1345,6 +1595,7 @@ function regenerateStudentCode(studentId) {
   if (!s) return;
   s.accessCode = generateAccessCode(6);
   s.pinUpdatedAt = Date.now();
+  s.updatedAt = Date.now();
   saveLocalState();
   CloudBridge.pushStudent(s);
   render();
@@ -1371,41 +1622,55 @@ function shareStudentAccessWhatsApp(studentId) {
 }
 
 function sendWhatsAppReminder(studentId) {
-  const s = state.students.find(x => x.id === studentId);
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
   if (!s) return;
   const mobile = normalizeMobile(s.mobile);
   if (mobile.length !== 10) return showToast('Invalid 10-digit mobile number.', 'error');
   const info = getMembershipInfo(s);
+  const statusLine = info.days < 0
+    ? `expired on *${fmtDate(s.membershipExpiry)}*`
+    : info.days === 0
+      ? `expires *today (${fmtDate(s.membershipExpiry)})*`
+      : `is expiring on *${fmtDate(s.membershipExpiry)}* (${info.days} day${info.days === 1 ? '' : 's'} left)`;
   const msg =
-    `⏰ *Fee Renewal Reminder — ${state.settings.libraryName}*\n\n` +
-    `Hello *${s.name}*,\n` +
-    `Your membership for *${branchName(s.branchId)}* (Seat ${s.seatNumber || '—'}) ` +
-    `${info.days < 0 ? `expired on *${fmtDate(s.membershipExpiry)}*` : `is expiring on *${fmtDate(s.membershipExpiry)}* (${info.label})`}.\n` +
-    `${s.dueAmount > 0 ? `Pending Due: *${fmtINR(s.dueAmount)}*\n` : ''}` +
-    `Monthly Fee: *${fmtINR(s.monthlyFee || state.settings.defaultMonthlyFee)}*\n\n` +
-    `Please renew to keep uninterrupted access to your Seat, Mock Tests, Current Affairs PDFs & Wi-Fi.`;
+    `🙏 Namaste *${s.name}*,\n\n` +
+    `This is a polite fee renewal reminder from *${state.settings.libraryName}*.\n` +
+    `📍 Branch: *${branchName(s.branchId)}*\n` +
+    `🪑 Seat No.: *${s.seatNumber || 'Not Allotted'}*\n` +
+    `📅 Expiry Date: *${fmtDate(s.membershipExpiry)}* — your membership ${statusLine}.\n` +
+    `${s.dueAmount > 0 ? `💰 Pending Due: *${fmtINR(s.dueAmount)}*\n` : ''}` +
+    `💳 Monthly Fee: *${fmtINR(s.monthlyFee || state.settings.defaultMonthlyFee)}*\n\n` +
+    `Kindly renew on time to enjoy uninterrupted access to your Seat, Mock Tests, Current Affairs PDFs & Wi-Fi. Thank you!`;
   window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(msg)}`, '_blank');
 }
 
 function deleteStudent(studentId) {
-  const s = state.students.find(x => x.id === studentId);
-  if (!s || !confirm(`Delete ${s.name}? This will also free their seat.`)) return;
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s || !confirm(`Delete ${s.name}? This will soft-delete the record and free their seat.`)) return;
+  const now = Date.now();
   if (s.seatNumber) {
     const seat = state.seats.find(x => x.id === s.seatNumber);
-    if (seat) { seat.status = 'available'; seat.studentId = null; CloudBridge.pushSeat(seat); }
+    if (seat) {
+      seat.status = 'available'; seat.studentId = null; seat.updatedAt = now;
+      CloudBridge.pushSeat(seat);
+    }
   }
-  state.students = state.students.filter(x => x.id !== studentId);
+  s.isDeleted = true;
+  s.deletedAt = now;
+  s.isActiveAccount = false;
+  s.seatNumber = '';
+  s.updatedAt = now;
   saveLocalState();
-  CloudBridge.deleteDoc('students', normalizeMobile(s.mobile));
+  CloudBridge.softDeleteDoc('students', normalizeMobile(s.mobile), { id: s.id, mobile: normalizeMobile(s.mobile), isActiveAccount: false, seatNumber: '', updatedAt: now });
   render();
-  showToast(`Deleted ${s.name}.`);
+  showToast(`Deleted ${s.name} (synced safely via soft-delete).`);
 }
 
 // =============================================================================
 // VIEW 3: SEAT GRID
 // =============================================================================
 function viewSeats() {
-  const targetBranches = selectedBranchId === 'ALL' ? state.branches : state.branches.filter(b => b.id === selectedBranchId);
+  const targetBranches = activeOnly(selectedBranchId === 'ALL' ? state.branches : state.branches.filter(b => b.id === selectedBranchId));
   return `
     <div class="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
       <div class="flex flex-wrap items-center gap-4 text-xs font-semibold">
@@ -1417,7 +1682,7 @@ function viewSeats() {
     </div>
 
     ${targetBranches.map(b => {
-      const seats = state.seats.filter(s => s.branchId === b.id);
+      const seats = activeOnly(state.seats).filter(s => s.branchId === b.id);
       const occ = seats.filter(s => s.status === 'occupied').length;
       const avl = seats.filter(s => s.status === 'available').length;
       return `
@@ -1431,7 +1696,7 @@ function viewSeats() {
           </div>
           <div class="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12 gap-2">
             ${seats.map(seat => {
-              const stu = seat.studentId ? state.students.find(x => x.id === seat.studentId) : null;
+              const stu = seat.studentId ? activeOnly(state.students).find(x => x.id === seat.studentId) : null;
               const style = seat.status === 'occupied'
                 ? 'bg-indigo-600 text-white border-indigo-700'
                 : seat.status === 'reserved'
@@ -1460,7 +1725,7 @@ function addSeatToBranch(branchId) {
   const p = String(num).padStart(2, '0');
   const id = `${prefix}-${p}`;
   if (state.seats.some(s => s.id === id)) return showToast('Seat already exists.', 'warning');
-  const seat = { id, label: `${prefix}${p}`, branchId, zone: `${b.name} Reading Hall`, status: 'available', studentId: null, shift: 'Full Day', reservedNote: '' };
+  const seat = { id, label: `${prefix}${p}`, branchId, updatedAt: Date.now(), isDeleted: false, zone: `${b.name} Reading Hall`, status: 'available', studentId: null, shift: 'Full Day', reservedNote: '' };
   state.seats.unshift(seat);
   b.seatCapacity = existing.length + 1;
   saveLocalState();
@@ -1562,22 +1827,28 @@ function viewFees() {
 }
 
 function deleteExpense(id) {
-  state.expenses = state.expenses.filter(x => x.id !== id);
+  const x = state.expenses.find(item => item.id === id && !item.isDeleted);
+  if (!x) return;
+  const now = Date.now();
+  x.isDeleted = true; x.deletedAt = now; x.updatedAt = now;
   saveLocalState();
-  CloudBridge.deleteDoc('admin_expenses', id);
+  CloudBridge.softDeleteDoc('admin_expenses', id, { id, updatedAt: now });
   render();
   showToast('Expense removed.');
 }
 
 function deleteEnquiry(id) {
-  state.enquiries = state.enquiries.filter(x => x.id !== id);
+  const q = state.enquiries.find(item => item.id === id && !item.isDeleted);
+  if (!q) return;
+  const now = Date.now();
+  q.isDeleted = true; q.deletedAt = now; q.updatedAt = now;
   saveLocalState();
-  CloudBridge.deleteDoc('admin_enquiries', id);
+  CloudBridge.softDeleteDoc('admin_enquiries', id, { id, updatedAt: now });
   render();
 }
 
 function convertEnquiry(id) {
-  const q = state.enquiries.find(x => x.id === id);
+  const q = state.enquiries.find(x => x.id === id && !x.isDeleted);
   if (!q) return;
   openStudentModal(null, { name: q.name, mobile: q.mobile, branchId: q.branchId, planType: q.shift });
 }
@@ -1587,7 +1858,7 @@ function convertEnquiry(id) {
 // =============================================================================
 function viewTests() {
   const tests = byBranch(state.tests);
-  const attempts = state.testAttempts.filter(a => {
+  const attempts = activeOnly(state.testAttempts).filter(a => {
     if (selectedBranchId !== 'ALL' && a.branchId !== selectedBranchId) return false;
     if (leaderboardTestFilter !== 'ALL' && a.testId !== leaderboardTestFilter) return false;
     return true;
@@ -1611,7 +1882,7 @@ function viewTests() {
 
     <div class="grid md:grid-cols-2 gap-4">
       ${tests.map(t => {
-        const cnt = state.testAttempts.filter(a => a.testId === t.id).length;
+        const cnt = activeOnly(state.testAttempts).filter(a => a.testId === t.id).length;
         return `
           <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
             <div class="flex items-start justify-between gap-2">
@@ -1674,6 +1945,7 @@ function toggleTestPublish(id) {
   const t = state.tests.find(x => x.id === id);
   if (!t) return;
   t.published = t.published === false ? true : false;
+  t.updatedAt = Date.now();
   saveLocalState();
   CloudBridge.pushDoc('tests', t.id, t);
   render();
@@ -1691,12 +1963,14 @@ function exportTestJson(id) {
 }
 
 function deleteTest(id) {
-  if (!confirm('Delete this mock test?')) return;
-  state.tests = state.tests.filter(x => x.id !== id);
+  const t = state.tests.find(x => x.id === id && !x.isDeleted);
+  if (!t || !confirm('Delete this mock test?')) return;
+  const now = Date.now();
+  t.isDeleted = true; t.deletedAt = now; t.published = false; t.updatedAt = now;
   saveLocalState();
-  CloudBridge.deleteDoc('tests', id);
+  CloudBridge.softDeleteDoc('tests', id, { id, published: false, updatedAt: now });
   render();
-  showToast('Test deleted.');
+  showToast('Test soft-deleted safely.');
 }
 
 // =============================================================================
@@ -1745,15 +2019,16 @@ function viewMaterials() {
 }
 
 async function deleteMaterial(id) {
-  const m = state.materials.find(x => x.id === id);
+  const m = state.materials.find(x => x.id === id && !x.isDeleted);
   if (!m || !confirm(`Delete "${m.title}"?`)) return;
-  state.materials = state.materials.filter(x => x.id !== id);
+  const now = Date.now();
+  m.isDeleted = true; m.deletedAt = now; m.published = false; m.updatedAt = now;
   saveLocalState();
   await idbDelete(id);
-  CloudBridge.deleteDoc('materials', id);
+  CloudBridge.softDeleteDoc('materials', id, { id, published: false, updatedAt: now });
   if (m.chunked) CloudBridge.deleteMaterialChunks(id, m.chunkCount);
   render();
-  showToast('Material removed.');
+  showToast('Material soft-deleted safely.');
 }
 
 async function previewMaterial(id) {
@@ -1781,6 +2056,233 @@ async function previewMaterial(id) {
     </div>`;
   }
   openModal(m.title, bodyHTML, 'max-w-3xl');
+}
+
+// =============================================================================
+// VIEW 6B: BANNERS / POSTERS (Client-Side WebP/JPEG Compression -> Firestore)
+// =============================================================================
+let pendingBannerImageData = '';
+
+function compressPosterImage(file, maxWidth = 1080, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image format.'));
+      img.onload = () => {
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxWidth) {
+          h = Math.round((h * maxWidth) / w);
+          w = maxWidth;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        // Prefer lightweight WebP, fall back to JPEG cleanly
+        let dataUrl = canvas.toDataURL('image/webp', quality);
+        let fmt = 'WebP';
+        if (!dataUrl.startsWith('data:image/webp') || dataUrl.length > 520000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.74);
+          fmt = 'JPEG';
+        }
+        // Extra safety pass if still large for a Firestore doc
+        if (dataUrl.length > 600000) {
+          const s = 720 / w;
+          canvas.width = Math.round(w * s);
+          canvas.height = Math.round(h * s);
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+          fmt = 'JPEG';
+        }
+        const approxKB = Math.round((dataUrl.length * 3) / 4 / 1024);
+        resolve({ dataUrl, fmt, approxKB, origKB: Math.round(file.size / 1024), width: canvas.width, height: canvas.height });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function viewBanners() {
+  const list = byBranch(state.banners).sort((a, b) => (Number(a.order ?? 99) - Number(b.order ?? 99)) || ((b.createdAt || 0) - (a.createdAt || 0)));
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 class="font-bold text-sm">Top Slideshow Posters & Banners (${list.length})</h3>
+        <p class="text-xs text-slate-500">Auto-compressed to lightweight WebP/JPEG • Swipeable 4s carousel at top of Student Home</p>
+      </div>
+      <button onclick="openBannerModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+        <i data-lucide="image-plus" class="w-4 h-4"></i> Upload Poster
+      </button>
+    </div>
+
+    <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+      ${list.map((b, idx) => `
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+          <div class="relative aspect-[16/8] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <img src="${esc(b.imageData || '')}" alt="${esc(b.title)}" class="w-full h-full object-cover ${b.active === false ? 'opacity-40 grayscale' : ''}" />
+            <div class="absolute top-2 left-2 flex gap-1.5">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900/80 text-white">#${esc(b.order ?? idx + 1)}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${b.active !== false ? 'bg-emerald-500 text-white' : 'bg-slate-500 text-white'}">${b.active !== false ? 'Active' : 'Inactive'}</span>
+            </div>
+            <span class="absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600/90 text-white">${esc(branchName(b.branchId))}</span>
+          </div>
+          <div class="p-3.5 flex-1 flex flex-col justify-between gap-3">
+            <div>
+              <h4 class="font-bold text-sm truncate">${esc(b.title)}</h4>
+              <p class="text-[11px] text-slate-500 truncate mt-0.5">${b.clickUrl ? 'Link: ' + esc(b.clickUrl) : 'No click link'}</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button onclick="toggleBannerActive('${esc(b.id)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold ${b.active !== false ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'}">${b.active !== false ? 'Pause' : 'Activate'}</button>
+              <button onclick="nudgeBannerOrder('${esc(b.id)}', -1)" title="Move earlier" class="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold">↑</button>
+              <button onclick="nudgeBannerOrder('${esc(b.id)}', 1)" title="Move later" class="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold">↓</button>
+              <button onclick="openBannerModal('${esc(b.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold">Edit</button>
+              <button onclick="deleteBanner('${esc(b.id)}')" class="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 ml-auto"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            </div>
+          </div>
+        </div>
+      `).join('') || `<p class="text-xs text-slate-500 col-span-full py-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700">No posters uploaded yet. Tap "Upload Poster" to show a slideshow at the top of Student Home!</p>`}
+    </div>
+  `;
+}
+
+function openBannerModal(bannerId = null) {
+  const existing = bannerId ? state.banners.find(x => x.id === bannerId && !x.isDeleted) : null;
+  const b = existing || {
+    id: '', title: '', branchId: 'ALL', clickUrl: '',
+    order: activeOnly(state.banners).length + 1, active: true, imageData: ''
+  };
+  pendingBannerImageData = b.imageData || '';
+
+  openModal(existing ? 'Edit Banner / Poster' : 'Upload New Banner / Poster', `
+    <form onsubmit="saveBannerForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
+      <div>
+        <label class="font-semibold text-slate-500">Banner Title *</label>
+        <input id="bfTitle" required value="${esc(b.title)}" placeholder="e.g. New Batch Starting Monday!" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+
+      <div class="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 space-y-2">
+        <label class="font-bold text-indigo-800 dark:text-indigo-300">Upload Poster Image (Auto-Compressed WebP/JPEG)</label>
+        <input id="bfFile" type="file" accept="image/*" onchange="handleBannerFilePick(event)" class="w-full text-xs" />
+        <p id="bfCompressInfo" class="text-[11px] text-indigo-700 dark:text-indigo-300">${existing ? 'Keep current image or upload a new one.' : 'Works directly from phone gallery or laptop.'}</p>
+        <div id="bfPreviewWrap" class="${b.imageData ? '' : 'hidden'} rounded-xl overflow-hidden aspect-[16/8] bg-slate-200 dark:bg-slate-800">
+          <img id="bfPreviewImg" src="${esc(b.imageData || '')}" class="w-full h-full object-cover" />
+        </div>
+      </div>
+
+      <div>
+        <label class="font-semibold text-slate-500">OR Paste External Image URL (optional)</label>
+        <input id="bfImageUrl" value="${b.imageData && b.imageData.startsWith('http') ? esc(b.imageData) : ''}" oninput="if(this.value.trim().startsWith('http')){pendingBannerImageData=this.value.trim();document.getElementById('bfPreviewImg').src=pendingBannerImageData;document.getElementById('bfPreviewWrap').classList.remove('hidden');}" placeholder="https://..." class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-2.5">
+        <div>
+          <label class="font-semibold text-slate-500">Target Branch</label>
+          <select id="bfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="ALL" ${b.branchId==='ALL'?'selected':''}>All Branches</option>
+            ${activeOnly(state.branches).map(br => `<option value="${esc(br.id)}" ${b.branchId===br.id?'selected':''}>${esc(br.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Display Order (1 = First)</label>
+          <input id="bfOrder" type="number" min="1" value="${esc(b.order ?? 1)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <div>
+        <label class="font-semibold text-slate-500">Optional Click Link (opens when tapped)</label>
+        <input id="bfClickUrl" value="${esc(b.clickUrl || '')}" placeholder="https://..." class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+
+      <label class="flex items-center gap-2 font-semibold"><input id="bfActive" type="checkbox" ${b.active !== false ? 'checked' : ''} /> Active (Visible in Student Slideshow)</label>
+
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">${existing ? 'Save Banner Changes' : 'Publish Banner Live'}</button>
+    </form>
+  `, 'max-w-lg');
+}
+
+async function handleBannerFilePick(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const info = document.getElementById('bfCompressInfo');
+  if (info) info.textContent = 'Compressing image...';
+  try {
+    const res = await compressPosterImage(file, 1080, 0.78);
+    pendingBannerImageData = res.dataUrl;
+    const img = document.getElementById('bfPreviewImg');
+    const wrap = document.getElementById('bfPreviewWrap');
+    if (img) img.src = res.dataUrl;
+    if (wrap) wrap.classList.remove('hidden');
+    if (info) info.textContent = `Compressed: ${res.origKB} KB → ${res.approxKB} KB (${res.fmt} ${res.width}×${res.height}) ✓`;
+  } catch (e) {
+    if (info) info.textContent = 'Error: ' + e.message;
+    showToast('Image compression failed: ' + e.message, 'error');
+  }
+}
+
+function saveBannerForm(ev, existingId) {
+  ev.preventDefault();
+  if (!pendingBannerImageData) return showToast('Please upload a poster image or paste an image URL.', 'warning');
+  const now = Date.now();
+  const existing = existingId ? state.banners.find(x => x.id === existingId) : null;
+  const rec = {
+    id: existingId || uid('BAN'),
+    title: document.getElementById('bfTitle').value.trim(),
+    branchId: document.getElementById('bfBranch').value,
+    order: Number(document.getElementById('bfOrder').value) || 1,
+    clickUrl: document.getElementById('bfClickUrl').value.trim(),
+    active: document.getElementById('bfActive').checked,
+    imageData: pendingBannerImageData,
+    createdAt: existing ? existing.createdAt : now,
+    updatedAt: now,
+    isDeleted: false
+  };
+  if (existing) {
+    const idx = state.banners.findIndex(x => x.id === existingId);
+    if (idx >= 0) state.banners[idx] = rec;
+  } else {
+    state.banners.push(rec);
+  }
+  saveLocalState();
+  CloudBridge.pushDoc('banners', rec.id, rec);
+  closeModal(); render();
+  showToast(`Banner "${rec.title}" synced live! ✓`);
+}
+
+function toggleBannerActive(id) {
+  const b = state.banners.find(x => x.id === id && !x.isDeleted);
+  if (!b) return;
+  b.active = b.active === false ? true : false;
+  b.updatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushDoc('banners', b.id, b);
+  render();
+  showToast(b.active ? 'Banner activated.' : 'Banner paused.');
+}
+
+function nudgeBannerOrder(id, delta) {
+  const b = state.banners.find(x => x.id === id && !x.isDeleted);
+  if (!b) return;
+  b.order = Math.max(1, Number(b.order || 1) + delta);
+  b.updatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushDoc('banners', b.id, b);
+  render();
+}
+
+function deleteBanner(id) {
+  const b = state.banners.find(x => x.id === id && !x.isDeleted);
+  if (!b || !confirm(`Delete banner "${b.title}"?`)) return;
+  const now = Date.now();
+  b.isDeleted = true; b.active = false; b.deletedAt = now; b.updatedAt = now;
+  saveLocalState();
+  CloudBridge.softDeleteDoc('banners', id, { id, active: false, updatedAt: now });
+  render();
+  showToast('Banner deleted safely.');
 }
 
 // =============================================================================
@@ -1817,48 +2319,63 @@ function viewNotices() {
 }
 
 function deleteNotice(id) {
-  state.notices = state.notices.filter(x => x.id !== id);
+  const n = state.notices.find(x => x.id === id && !x.isDeleted);
+  if (!n) return;
+  const now = Date.now();
+  n.isDeleted = true; n.deletedAt = now; n.updatedAt = now;
   saveLocalState();
-  CloudBridge.deleteDoc('notices', id);
+  CloudBridge.softDeleteDoc('notices', id, { id, updatedAt: now });
   render();
-  showToast('Notice deleted.');
+  showToast('Notice deleted safely.');
 }
 
 // =============================================================================
-// VIEW 8: DESK REQUESTS (Live from Student App)
+// VIEW 8: PENDING ISSUES INBOX (Live Desk Complaints from Student App)
 // =============================================================================
 function viewRequests() {
-  const list = byExactBranch(state.deskRequests).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const branchReqs = byExactBranch(state.deskRequests).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const pendingCnt = branchReqs.filter(r => r.status === 'Pending').length;
+  const list = requestStatusFilter === 'All' ? branchReqs : branchReqs.filter(r => r.status === requestStatusFilter);
+
   return `
-    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
-      <div class="mb-4">
-        <h3 class="font-bold text-sm">Student Desk & Seat Change Requests</h3>
-        <p class="text-xs text-slate-500">Live two-way inbox synced from Student App</p>
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="font-bold text-sm flex items-center gap-2">Pending Issues Inbox ${pendingCnt > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white">${pendingCnt} open</span>` : ''}</h3>
+          <p class="text-xs text-slate-500">Live branch-filtered desk complaints (Wi-Fi, AC, Light/Switch, Seat/Desk, Water/Cleanliness)</p>
+        </div>
+        <div class="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-[11px] font-bold">
+          ${['Pending','In Progress','Resolved','All'].map(st => `
+            <button onclick="requestStatusFilter='${st}';render()" class="px-2.5 py-1 rounded-lg ${requestStatusFilter===st?'bg-indigo-600 text-white':'text-slate-600 dark:text-slate-300'}">${st}</button>
+          `).join('')}
+        </div>
       </div>
+
       <div class="space-y-3">
         ${list.map(r => {
-          const badge = r.status === 'Resolved' ? 'bg-emerald-100 text-emerald-700' : r.status === 'In Progress' ? 'bg-sky-100 text-sky-700' : 'bg-amber-100 text-amber-800';
+          const badge = r.status === 'Resolved' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : r.status === 'In Progress' ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
           return `
-            <div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+            <div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span class="font-bold text-sm">${esc(r.studentName)}</span>
                   <span class="text-xs text-slate-500 ml-1">• ${esc(branchName(r.branchId))} • Seat ${esc(r.seatNumber || '—')}</span>
+                  ${r.createdAt ? `<p class="text-[10px] text-slate-400">${new Date(r.createdAt).toLocaleString('en-IN')}</p>` : ''}
                 </div>
                 <div class="flex items-center gap-2">
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800">${esc(r.type)}</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(r.type)}</span>
                   <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badge}">${esc(r.status)}</span>
                 </div>
               </div>
               <p class="text-xs text-slate-700 dark:text-slate-300">${esc(r.message)}</p>
               ${r.adminReply ? `<p class="text-xs p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300"><b>Admin Reply:</b> ${esc(r.adminReply)}</p>` : ''}
               <div class="flex flex-wrap gap-2 pt-1">
-                <input id="reply-${esc(r.id)}" value="${esc(r.adminReply || '')}" placeholder="Write reply to student..." class="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs" />
-                <button onclick="updateDeskRequest('${esc(r.id)}','In Progress')" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-bold">In Progress</button>
-                <button onclick="updateDeskRequest('${esc(r.id)}','Resolved')" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">Resolve</button>
+                <input id="reply-${esc(r.id)}" value="${esc(r.adminReply || '')}" placeholder="Optional reply to student..." class="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs" />
+                ${r.status !== 'Resolved' ? `<button onclick="updateDeskRequest('${esc(r.id)}','Resolved')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">✓ Mark Resolved</button>` : ''}
+                ${r.status === 'Pending' ? `<button onclick="updateDeskRequest('${esc(r.id)}','In Progress')" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-bold">In Progress</button>` : ''}
               </div>
             </div>`;
-        }).join('') || `<p class="text-xs text-slate-500 text-center py-8">No desk requests yet.</p>`}
+        }).join('') || `<p class="text-xs text-slate-500 text-center py-8">No ${requestStatusFilter === 'All' ? '' : requestStatusFilter.toLowerCase() + ' '}issues right now! 🎉</p>`}
       </div>
     </div>
   `;
@@ -1875,32 +2392,37 @@ function updateDeskRequest(id, status) {
   CloudBridge.pushDoc('desk_requests', r.id, r);
   updatePendingBadge();
   render();
-  showToast(`Request marked ${status}.`);
+  showToast(`Issue marked ${status} ✓`);
 }
 
 // =============================================================================
-// VIEW 9: SETTINGS, CLOUD CONNECTION & BACKUP
+// VIEW 9: SETTINGS, SMART SYNC, PRE-SYNC BACKUP (UNDO) & BACKUP
 // =============================================================================
 function viewSettings() {
+  const bkp = getBackupMeta();
   return `
     <div class="grid lg:grid-cols-2 gap-4">
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
         <div class="flex items-center justify-between">
           <div>
-            <h3 class="font-bold text-sm">Cloud Sync Bridge (Firestore)</h3>
-            <p class="text-xs text-slate-500">Links directly to student.html with zero Google Sync for students</p>
+            <h3 class="font-bold text-sm">Zero-Loss Smart Sync (Firestore)</h3>
+            <p class="text-xs text-slate-500">Timestamp-merged per record • Auto-backup before every sync • Soft-deletes</p>
           </div>
           <span class="px-2.5 py-1 rounded-full text-xs font-bold ${CloudBridge.connected ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">${CloudBridge.connected ? 'Configured' : 'Local Mode'}</span>
         </div>
         <div class="text-xs space-y-1 p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
           <p><b>Project ID:</b> ${esc(FIREBASE_CONFIG.projectId || 'Not pasted yet (edit FIREBASE_CONFIG at top of file)')}</p>
           <p><b>Admin Auth:</b> ${CloudBridge.user ? esc(CloudBridge.user.email) + ' ✓' : 'Not signed in'}</p>
-          <p><b>Last Cloud Sync:</b> ${esc(state.settings.lastSyncAt || 'Never')}</p>
+          <p><b>Last Smart Sync:</b> ${esc(state.settings.lastSyncAt || 'Never')}</p>
+          <p><b>Last Auto-Backup:</b> ${bkp ? `${esc(bkp.label)} (${esc(bkp.reason)})` : 'Created automatically on first sync'}</p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button onclick="openCloudModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Open Cloud Connection Box</button>
-          <button onclick="CloudBridge.pushAllLocalData()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Push All Local Data</button>
-          <button onclick="CloudBridge.pullAllFromCloud()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Pull Latest</button>
+          <button onclick="openCloudModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Open Cloud Box</button>
+          <button onclick="CloudBridge.pushAllLocalData()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Smart Push Sync</button>
+          <button onclick="CloudBridge.pullAllFromCloud()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold">Smart Pull Latest</button>
+          <button onclick="restoreLastSyncBackup()" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5" ${bkp ? '' : 'disabled style="opacity:.5"'}>
+            <i data-lucide="undo-2" class="w-3.5 h-3.5"></i> Restore Last Backup (Undo Sync)
+          </button>
         </div>
       </div>
 
@@ -1977,14 +2499,15 @@ function importFullBackup(ev) {
   const file = ev.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const parsed = JSON.parse(reader.result);
       if (!parsed.students || !parsed.branches) throw new Error('Invalid backup structure');
-      state = { ...buildDefaultState(), ...parsed };
+      await savePreSyncBackup('Before JSON Import');
+      state = normalizeState({ ...buildDefaultState(), ...parsed });
       saveLocalState();
       render();
-      showToast('Backup restored! Click "Push All Local Data" to sync to Firestore.');
+      showToast('Backup restored! Pre-import snapshot saved for Undo.');
     } catch (e) { showToast('Invalid JSON backup: ' + e.message, 'error'); }
   };
   reader.readAsText(file);
@@ -1992,8 +2515,9 @@ function importFullBackup(ev) {
 
 function resetDemoData() {
   if (!confirm('Reset local data to default sample records?')) return;
+  savePreSyncBackup('Before Demo Reset');
   localStorage.removeItem(STORAGE_KEY);
-  state = buildDefaultState();
+  state = normalizeState(buildDefaultState());
   saveLocalState();
   render();
   showToast('Demo data restored.');
@@ -2018,20 +2542,21 @@ function openModal(title, bodyHTML, sizeClass = 'max-w-lg') {
 
 function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
 
-// Cloud Connection & Admin Auth Modal
+// Cloud Connection & Admin Auth Modal (with Smart Merge + Undo Sync)
 function openCloudModal() {
   const configured = CloudBridge.isConfigured();
-  openModal('Cloud Connection & Real-Time Bridge', `
+  const bkp = getBackupMeta();
+  openModal('Cloud Connection & Smart Merge Sync', `
     <div id="cloudModalContent" class="space-y-4 text-xs">
       <div class="p-3.5 rounded-xl border ${configured ? 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800' : 'bg-amber-50 border-amber-200 dark:bg-amber-950/30 dark:border-amber-800'}">
         <p class="font-bold text-sm">${configured ? 'Firebase Configured ✓' : 'Running in Local Mode'}</p>
-        <p class="mt-1 opacity-85">${configured ? `Connected to project <b>${esc(FIREBASE_CONFIG.projectId)}</b>. Changes push silently in real time to <code>student.html</code>.` : 'Paste your 6-line <code>FIREBASE_CONFIG</code> at the top of both <code>admin.html</code> and <code>student.html</code> to sync across mobile phones. Same-browser local tabs already sync live!'}</p>
+        <p class="mt-1 opacity-85">${configured ? `Connected to <b>${esc(FIREBASE_CONFIG.projectId)}</b>. Every sync compares <code>updatedAt</code> timestamps per record and auto-saves a rollback backup first.` : 'Paste your 6-line <code>FIREBASE_CONFIG</code> at the top of both files to sync across phones.'}</p>
         <p class="mt-1 opacity-75">Last sync: ${esc(state.settings.lastSyncAt || 'Not synced yet')}</p>
       </div>
 
       ${configured ? `
         <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
-          <p class="font-bold">Admin Security Login (Optional / Recommended for Rules)</p>
+          <p class="font-bold">Admin Security Login</p>
           ${CloudBridge.user ? `
             <div class="flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 rounded-lg">
               <span>Signed in as <b>${esc(CloudBridge.user.email)}</b></span>
@@ -2043,11 +2568,17 @@ function openCloudModal() {
             <button onclick="adminFirebaseSignIn()" class="w-full py-2 rounded-xl bg-indigo-600 text-white font-bold">Sign In to Firebase</button>
           `}
         </div>
-        <div class="flex flex-wrap gap-2">
-          <button onclick="CloudBridge.pushAllLocalData()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Push All Local Data (1-Time)</button>
-          <button onclick="CloudBridge.pullAllFromCloud()" class="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Pull Latest</button>
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="CloudBridge.pushAllLocalData()" class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Smart Push Sync</button>
+          <button onclick="CloudBridge.pullAllFromCloud()" class="py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold">Smart Pull Latest</button>
         </div>
       ` : ''}
+
+      <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2">
+        <p class="font-bold text-amber-800 dark:text-amber-300">Pre-Sync Auto Backup (Undo)</p>
+        <p class="text-[11px] text-amber-700 dark:text-amber-300">${bkp ? `Saved ${esc(bkp.label)} — ${esc(bkp.reason)} (${bkp.students} students, ${bkp.receipts} receipts, ${bkp.banners || 0} banners)` : 'No pre-sync backup saved yet. One will be captured automatically before your next sync.'}</p>
+        <button onclick="restoreLastSyncBackup()" class="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold" ${bkp ? '' : 'disabled style="opacity:.5"'}>Restore Last Backup (Undo Sync)</button>
+      </div>
 
       <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-2">
         <p class="font-bold">Student App Direct Link</p>
@@ -2083,7 +2614,7 @@ function openStudentModal(studentId = null, prefill = {}) {
     membershipStart: todayIST(), membershipExpiry: addMonths(todayIST(), 1),
     targetExam: '', email: '', address: '', gender: 'Male', isVip: false, isActiveAccount: true
   };
-  const availSeats = state.seats.filter(x => x.status === 'available' || x.id === s.seatNumber);
+  const availSeats = activeOnly(state.seats).filter(x => x.status === 'available' || x.id === s.seatNumber);
 
   openModal(existing ? `Edit Student — ${s.name}` : 'Add New Student', `
     <form onsubmit="saveStudentForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
@@ -2110,7 +2641,7 @@ function openStudentModal(studentId = null, prefill = {}) {
         <div>
           <label class="font-semibold text-slate-500">Branch *</label>
           <select id="sfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-            ${state.branches.map(b => `<option value="${esc(b.id)}" ${s.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+            ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}" ${s.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
           </select>
         </div>
         <div>
@@ -2199,16 +2730,18 @@ function saveStudentForm(ev, existingId) {
     targetExam: document.getElementById('sfExam').value.trim(),
     isActiveAccount: document.getElementById('sfActive').checked,
     isVip: document.getElementById('sfVip').checked,
-    pinUpdatedAt: Date.now()
+    pinUpdatedAt: Date.now(),
+    updatedAt: Date.now(),
+    isDeleted: false
   };
 
   if (oldSeatId && oldSeatId !== newSeatId) {
     const oldSeat = state.seats.find(x => x.id === oldSeatId);
-    if (oldSeat) { oldSeat.status = 'available'; oldSeat.studentId = null; CloudBridge.pushSeat(oldSeat); }
+    if (oldSeat) { oldSeat.status = 'available'; oldSeat.studentId = null; oldSeat.updatedAt = Date.now(); CloudBridge.pushSeat(oldSeat); }
   }
   if (newSeatId) {
     const newSeat = state.seats.find(x => x.id === newSeatId);
-    if (newSeat) { newSeat.status = 'occupied'; newSeat.studentId = rec.id; newSeat.shift = rec.planType; CloudBridge.pushSeat(newSeat); }
+    if (newSeat) { newSeat.status = 'occupied'; newSeat.studentId = rec.id; newSeat.shift = rec.planType; newSeat.updatedAt = Date.now(); CloudBridge.pushSeat(newSeat); }
   }
 
   if (existing) {
@@ -2229,8 +2762,8 @@ function saveStudentForm(ev, existingId) {
 function openSeatModal(seatId) {
   const seat = state.seats.find(x => x.id === seatId);
   if (!seat) return;
-  const occ = seat.studentId ? state.students.find(x => x.id === seat.studentId) : null;
-  const candidates = state.students.filter(s => s.branchId === seat.branchId && (!s.seatNumber || s.id === seat.studentId));
+  const occ = seat.studentId ? activeOnly(state.students).find(x => x.id === seat.studentId) : null;
+  const candidates = activeOnly(state.students).filter(s => s.branchId === seat.branchId && (!s.seatNumber || s.id === seat.studentId));
   openModal(`Manage Seat ${seat.id} — ${branchName(seat.branchId)}`, `
     <div class="space-y-3 text-xs">
       <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
@@ -2271,7 +2804,7 @@ function updateSeat(seatId, mode) {
   if (!seat) return;
   const oldStu = seat.studentId ? state.students.find(x => x.id === seat.studentId) : null;
   if (oldStu && (mode !== 'occupied' || oldStu.id !== document.getElementById('smStudent').value)) {
-    oldStu.seatNumber = '';
+    oldStu.seatNumber = ''; oldStu.updatedAt = Date.now();
     CloudBridge.pushStudent(oldStu);
   }
   seat.shift = document.getElementById('smShift').value;
@@ -2281,10 +2814,11 @@ function updateSeat(seatId, mode) {
     if (!sid) return showToast('Pick a student to assign.', 'warning');
     const stu = state.students.find(x => x.id === sid);
     seat.status = 'occupied'; seat.studentId = sid;
-    if (stu) { stu.seatNumber = seat.id; stu.planType = seat.shift; CloudBridge.pushStudent(stu); }
+    if (stu) { stu.seatNumber = seat.id; stu.planType = seat.shift; stu.updatedAt = Date.now(); CloudBridge.pushStudent(stu); }
   } else {
     seat.status = mode; seat.studentId = null;
   }
+  seat.updatedAt = Date.now();
   saveLocalState();
   CloudBridge.pushSeat(seat);
   closeModal();
@@ -2300,7 +2834,7 @@ function openPaymentModal(studentId = '') {
       <div>
         <label class="font-semibold text-slate-500">Student</label>
         <select id="pmStudent" onchange="const x=state.students.find(s=>s.id===this.value);if(x)document.getElementById('pmAmount').value=x.monthlyFee||state.settings.defaultMonthlyFee" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-          ${state.students.map(s => `<option value="${esc(s.id)}" ${stu && s.id===stu.id?'selected':''}>${esc(s.name)} — ${esc(branchName(s.branchId))} (${esc(s.seatNumber||'No Seat')})</option>`).join('')}
+          ${activeOnly(state.students).map(s => `<option value="${esc(s.id)}" ${stu && s.id===stu.id?'selected':''}>${esc(s.name)} — ${esc(branchName(s.branchId))} (${esc(s.seatNumber||'No Seat')})</option>`).join('')}
         </select>
       </div>
       <div class="grid grid-cols-3 gap-2">
@@ -2344,12 +2878,14 @@ function savePaymentForm(ev) {
   s.dueAmount = 0;
   s.paymentStatus = 'Paid';
   s.isActiveAccount = true;
+  s.updatedAt = Date.now();
 
   const rcp = {
     id: uid('RCP'), branchId: s.branchId, studentId: s.id, studentName: s.name,
     seatNumber: s.seatNumber || '—', amount, durationMonths: months,
     mode: document.getElementById('pmMode').value, date: todayIST(),
-    status: 'Verified', remarks: document.getElementById('pmRemarks').value.trim(), newExpiry
+    status: 'Verified', remarks: document.getElementById('pmRemarks').value.trim(), newExpiry,
+    updatedAt: Date.now(), isDeleted: false
   };
   state.receipts.unshift(rcp);
   saveLocalState();
@@ -2393,7 +2929,7 @@ function openExpenseModal() {
       <input id="exTitle" required placeholder="Expense title (e.g. Wi-Fi Bill)" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
       <div class="grid grid-cols-2 gap-2">
         <select id="exBranch" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-          ${state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
+          ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
         </select>
         <select id="exCat" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
           <option>Internet</option><option>Electricity</option><option>Rent</option><option>Maintenance</option><option>Magazines</option><option>Staff</option><option>Other</option>
@@ -2415,7 +2951,8 @@ function saveExpenseForm(ev) {
     title: document.getElementById('exTitle').value.trim(),
     category: document.getElementById('exCat').value,
     amount: Number(document.getElementById('exAmt').value) || 0,
-    date: document.getElementById('exDate').value
+    date: document.getElementById('exDate').value,
+    updatedAt: Date.now(), isDeleted: false
   };
   state.expenses.unshift(x);
   saveLocalState();
@@ -2432,7 +2969,7 @@ function openEnquiryModal() {
       </div>
       <div class="grid grid-cols-3 gap-2">
         <select id="enqBranch" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-          ${state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
+          ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
         </select>
         <select id="enqShift" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
           <option>Full Day</option><option>Morning</option><option>Afternoon</option><option>Evening</option>
@@ -2456,7 +2993,8 @@ function saveEnquiryForm(ev) {
     shift: document.getElementById('enqShift').value,
     status: document.getElementById('enqStatus').value,
     note: document.getElementById('enqNote').value.trim(),
-    date: todayIST()
+    date: todayIST(),
+    updatedAt: Date.now(), isDeleted: false
   };
   state.enquiries.unshift(q);
   saveLocalState();
@@ -2498,6 +3036,7 @@ function saveBranchWifi(idx) {
   b.wifiName = document.getElementById(`bwName-${idx}`).value.trim();
   b.wifiPassword = document.getElementById(`bwPass-${idx}`).value.trim();
   b.rules = document.getElementById(`bwRules-${idx}`).value.trim();
+  b.updatedAt = Date.now();
   saveLocalState();
   CloudBridge.pushBranch(b);
   showToast(`Saved Wi-Fi & rules for ${b.name}.`);
@@ -2508,7 +3047,7 @@ function addNewBranch() {
   if (!name) return showToast('Enter branch name.', 'warning');
   const id = 'BR-' + name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   const cap = Math.min(120, Math.max(1, Number(document.getElementById('nbSeats').value) || 20));
-  const b = { id, name, code: 'SSL-' + id.slice(3, 6), address: name, seatCapacity: cap, manager: 'Admin', phone: normalizeMobile(document.getElementById('nbPhone').value), wifiName: '', wifiPassword: '', rules: '' };
+  const b = { id, name, updatedAt: Date.now(), isDeleted: false, code: 'SSL-' + id.slice(3, 6), address: name, seatCapacity: cap, manager: 'Admin', phone: normalizeMobile(document.getElementById('nbPhone').value), wifiName: '', wifiPassword: '', rules: '' };
   state.branches.push(b);
   const prefix = name[0].toUpperCase();
   for (let i = 1; i <= cap; i++) {
@@ -2546,7 +3085,7 @@ function openTestModal(testId = null) {
           <label class="font-semibold text-slate-500">Branch Scope</label>
           <select id="tfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
             <option value="ALL" ${t.branchId==='ALL'?'selected':''}>All Branches</option>
-            ${state.branches.map(b => `<option value="${esc(b.id)}" ${t.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+            ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}" ${t.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
           </select>
         </div>
         <div>
@@ -2631,7 +3170,8 @@ function saveTestForm(ev, existingId) {
     endDate: document.getElementById('tfEnd').value,
     published: document.getElementById('tfPub').checked,
     category: 'Mock Test',
-    questions: validQs
+    questions: validQs,
+    updatedAt: Date.now(), isDeleted: false
   };
   if (existingId) {
     const idx = state.tests.findIndex(x => x.id === existingId);
@@ -2673,7 +3213,7 @@ function importBulkJsonTest() {
     const qs = Array.isArray(parsed) ? parsed : (parsed.questions || []);
     if (!qs.length) throw new Error('No questions found.');
     const t = {
-      id: uid('TEST'),
+      id: uid('TEST'), updatedAt: Date.now(), isDeleted: false,
       title: parsed.title || 'Imported Mock Test',
       branchId: parsed.branchId || 'ALL',
       subject: parsed.subject || 'General Studies',
@@ -2718,7 +3258,7 @@ function openMaterialModal(id = null) {
           <label class="font-semibold text-slate-500">Branch</label>
           <select id="mfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
             <option value="ALL" ${m.branchId==='ALL'?'selected':''}>All Branches</option>
-            ${state.branches.map(b => `<option value="${esc(b.id)}" ${m.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+            ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}" ${m.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
           </select>
         </div>
         <div>
@@ -2806,7 +3346,8 @@ async function saveMaterialForm(ev, existingId) {
     description: document.getElementById('mfDesc').value.trim(),
     highlights: document.getElementById('mfHighlights').value.split('\n').map(x => x.trim()).filter(Boolean),
     chunked, chunkCount, size: sizeStr, published: true,
-    uploadDate: todayIST()
+    uploadDate: todayIST(),
+    updatedAt: Date.now(), isDeleted: false
   };
 
   if (existing) {
@@ -2827,7 +3368,7 @@ function openNoticeModal() {
       <div class="grid grid-cols-2 gap-2">
         <select id="nfBranch" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
           <option value="ALL">All Branches</option>
-          ${state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
+          ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
         </select>
         <select id="nfType" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
           <option value="announcement">Announcement</option><option value="test">New Test</option><option value="pdf">New PDF</option><option value="video">New Video</option><option value="fee">Fee Notice</option><option value="alert">Urgent Alert</option>
@@ -2852,7 +3393,8 @@ function saveNoticeForm(ev) {
     message: document.getElementById('nfMsg').value.trim(),
     isSlide: document.getElementById('nfSlide').checked,
     date: nowISTString(),
-    createdAt: Date.now()
+    createdAt: Date.now(),
+    updatedAt: Date.now(), isDeleted: false
   };
   state.notices.unshift(n);
   saveLocalState();

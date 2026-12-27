@@ -134,6 +134,35 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    // Home screen banners / posters (compressed WebP/JPEG data URLs or URLs).
+    match /banners/{bannerId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Student focus mode / study timer logs (no phone/PIN PII).
+    match /study_logs/{logId} {
+      allow read: if true;
+      allow create: if isAdmin() || (
+        request.resource.data.studentId is string &&
+        request.resource.data.branchId is string &&
+        request.resource.data.durationMinutes is number &&
+        request.resource.data.durationMinutes >= 1
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // Student auto Mistake Notebook (keyed by studentId; no collection listing).
+    match /student_mistakes/{studentId} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() || (
+        request.resource.data.studentId == studentId &&
+        request.resource.data.items is list
+      );
+      allow delete: if isAdmin();
+    }
+
     // Default deny everything else.
     match /{document=**} {
       allow read, write: if false;
