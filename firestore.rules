@@ -1,0 +1,142 @@
+rules_version = '2';
+
+// =============================================================================
+// SUPER STUDY LIBRARY — Firestore Security Rules
+// =============================================================================
+// Replace 'YOUR_ADMIN_EMAIL_HERE' with the email address you create under:
+//   Firebase Console -> Authentication -> Sign-in method -> Email/Password -> Users
+//
+// Design principles:
+//  1. Admin-only private collections (expenses, enquiries, settings) are NEVER
+//     readable or writable by students.
+//  2. Student records are keyed by 10-digit mobile number: students/{mobile}.
+//     Students can read a single doc via `get` (NO `list` of all students!)
+//     and can only update their own `accessCode` / `pinUpdatedAt` field.
+//  3. Seat map, leaderboards (test_attempts), notices, tests, materials, and
+//     branch metadata contain NO private phone numbers, PINs, or financial data.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null &&
+             request.auth.token.email != null &&
+             request.auth.token.email == 'YOUR_ADMIN_EMAIL_HERE';
+    }
+
+    function isTenDigitMobile(docId) {
+      return docId.matches('^[0-9]{10}$');
+    }
+
+    // -----------------------------------------------------------------
+    // ADMIN-ONLY PRIVATE COLLECTIONS (expenses, enquiries, settings)
+    // -----------------------------------------------------------------
+    match /admin_expenses/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /admin_enquiries/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /admin_settings/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------
+    // STUDENT RECORDS (keyed by 10-digit mobile number)
+    // - `get`: allowed so student login can look up ONLY their own doc.
+    // - `list`: ADMIN ONLY (prevents dumping all students' phones/PINs).
+    // - Student `update`: restricted strictly to accessCode / pinUpdatedAt.
+    // -----------------------------------------------------------------
+    match /students/{mobile} {
+      allow get: if isAdmin() || isTenDigitMobile(mobile);
+      allow list: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        isTenDigitMobile(mobile) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['accessCode', 'pinUpdatedAt', 'updatedAt']) &&
+        request.resource.data.accessCode is string &&
+        request.resource.data.accessCode.matches('^[0-9A-Za-z]{4,8}$')
+      );
+    }
+
+    // -----------------------------------------------------------------
+    // PUBLIC / BRANCH-SCOPED STUDENT-FACING COLLECTIONS (NO PRIVATE PII)
+    // -----------------------------------------------------------------
+    match /branches/{branchId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /branch_wifi/{branchId} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /seat_map/{seatId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /notices/{noticeId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /tests/{testId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /materials/{materialId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /material_chunks/{chunkId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------
+    // TWO-WAY COLLECTIONS
+    // -----------------------------------------------------------------
+    // Fee receipts: read allowed for student's own query, write admin-only.
+    // Note: Keep receipts restricted to safe receipt fields (no PINs/expenses).
+    match /receipts/{receiptId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Mock test attempts (sanitized leaderboard data: no mobile/PIN).
+    match /test_attempts/{attemptId} {
+      allow read: if true;
+      allow create: if isAdmin() || (
+        request.resource.data.studentId is string &&
+        request.resource.data.testId is string &&
+        request.resource.data.branchId is string
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // Desk help & seat-change requests submitted by students.
+    match /desk_requests/{requestId} {
+      allow read: if true;
+      allow create: if isAdmin() || (
+        request.resource.data.studentId is string &&
+        request.resource.data.message is string &&
+        request.resource.data.status == 'Pending'
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    // Default deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

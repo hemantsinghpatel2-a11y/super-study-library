@@ -1,0 +1,2865 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Super Study Library — Admin Portal</title>
+  <meta name="theme-color" content="#4F46E5" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#EEF2FF',
+              100: '#E0E7FF',
+              500: '#6366F1',
+              600: '#4F46E5',
+              700: '#4338CA',
+              900: '#312E81'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <!-- Firebase v10 Compat SDK (works over https:// and file:// without CORS errors) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    .animate-in { animation: fadeIn 0.2s ease-out; }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff !important; color: #000 !important; }
+      .print-only-area { display: block !important; box-shadow: none !important; border: none !important; }
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200">
+
+<div id="app" class="min-h-screen flex">
+  <!-- Sidebar Overlay (Mobile) -->
+  <div id="sidebarOverlay" onclick="toggleSidebar(false)" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-40 hidden lg:hidden no-print"></div>
+
+  <!-- Sidebar -->
+  <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-50 h-screen w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200 no-print">
+    <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-lg shadow-indigo-500/25 shrink-0">
+          <i data-lucide="book-open" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="font-extrabold text-sm leading-tight truncate" id="brandTitle">Super Study Library</h1>
+          <p class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">ADMIN PORTAL</p>
+        </div>
+      </div>
+      <button onclick="toggleSidebar(false)" class="lg:hidden p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+
+    <div class="px-3 pt-3 pb-2">
+      <label class="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-2">Active Branch</label>
+      <div class="mt-1 flex gap-1.5">
+        <select id="branchFilter" onchange="setSelectedBranch(this.value)" class="flex-1 min-w-0 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
+        <button onclick="openBranchModal()" title="Manage Branches & Wi-Fi" class="p-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-slate-800 text-indigo-600 dark:text-indigo-400">
+          <i data-lucide="building-2" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+
+    <nav id="navMenu" class="flex-1 overflow-y-auto px-3 py-2 space-y-1 no-scrollbar"></nav>
+
+    <div class="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+      <button onclick="openCloudModal()" id="sidebarCloudBtn" class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50 hover:opacity-90">
+        <span class="flex items-center gap-2"><span id="cloudDot" class="w-2 h-2 rounded-full bg-amber-500"></span><span id="cloudLabel">Local Mode</span></span>
+        <i data-lucide="cloud" class="w-3.5 h-3.5"></i>
+      </button>
+      <div class="flex gap-1.5">
+        <button onclick="toggleDarkMode()" class="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700">
+          <i data-lucide="moon" class="w-3.5 h-3.5 dark:hidden"></i>
+          <i data-lucide="sun" class="w-3.5 h-3.5 hidden dark:inline"></i>
+          <span class="dark:hidden">Dark</span>
+          <span class="hidden dark:inline">Light</span>
+        </button>
+        <button onclick="openStudentApp()" title="Open Student App" class="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60">
+          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+          <span>Student</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <div class="flex-1 flex flex-col min-w-0">
+    <!-- Top Header -->
+    <header class="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 lg:px-6 h-16 flex items-center justify-between gap-3 no-print">
+      <div class="flex items-center gap-3 min-w-0">
+        <button onclick="toggleSidebar(true)" class="lg:hidden p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">
+          <i data-lucide="menu" class="w-5 h-5"></i>
+        </button>
+        <div class="min-w-0">
+          <h2 id="pageTitle" class="font-bold text-base sm:text-lg truncate">Dashboard Overview</h2>
+          <p id="pageSubtitle" class="text-xs text-slate-500 dark:text-slate-400 truncate"></p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button onclick="openCloudModal()" id="headerSyncBadge" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300">
+          <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+          <span>Local Mode</span>
+        </button>
+        <button onclick="switchTab('requests')" class="relative p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800" title="Desk Requests">
+          <i data-lucide="inbox" class="w-5 h-5"></i>
+          <span id="headerReqBadge" class="hidden absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">0</span>
+        </button>
+        <button onclick="openStudentModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">
+          <i data-lucide="user-plus" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Add Student</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Tab Body -->
+    <main id="mainContent" class="flex-1 p-4 lg:p-6 max-w-7xl w-full mx-auto space-y-6 animate-in"></main>
+  </div>
+</div>
+
+<!-- Modal Root -->
+<div id="modalRoot"></div>
+
+<!-- Toast Container -->
+<div id="toastRoot" class="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0 no-print"></div>
+
+<script>
+// =============================================================================
+// STEP 1: PASTE YOUR 6-LINE FIREBASE CONFIG HERE (SAME IN admin.html & student.html)
+// If left empty, both apps run automatically in Local Mode (localStorage + BroadcastChannel).
+// =============================================================================
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDUiCJLnYBKcVn41HCNN2h6GdevgcxDSF0",
+  authDomain: "super-study-library-404bd.firebaseapp.com",
+  databaseURL: "https://super-study-library-404bd-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "super-study-library-404bd",
+  storageBucket: "super-study-library-404bd.firebasestorage.app",
+  messagingSenderId: "109531128309",
+  appId: "1:109531128309:web:a5e67b4c201dd8fc5080bc",
+  measurementId: "G-8NTDSCH8PL"
+};
+
+// =============================================================================
+// CONSTANTS & UTILITIES
+// =============================================================================
+const STORAGE_KEY = 'ssl_admin_state_v1';
+const SHARED_PREFIX = 'ssl_shared_v1_';
+const BC_CHANNEL_NAME = 'ssl_realtime_v1';
+const IDB_NAME = 'ssl_files_db_v1';
+const IDB_STORE = 'pdf_blobs';
+const MAX_CHUNKED_PDF_BYTES = 2.5 * 1024 * 1024; // 2.5 MB free-tier chunked limit
+const CHUNK_CHAR_SIZE = 380000; // ~380 KB per Firestore doc (well under 1 MiB limit)
+
+const broadcast = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel(BC_CHANNEL_NAME) : null;
+
+function todayIST() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+function nowISTString() {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  }).format(new Date());
+}
+
+function addDays(dateStr, days) {
+  const d = new Date((dateStr || todayIST()) + 'T00:00:00');
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function addMonths(dateStr, months) {
+  const d = new Date((dateStr || todayIST()) + 'T00:00:00');
+  d.setMonth(d.getMonth() + Number(months || 1));
+  return d.toISOString().slice(0, 10);
+}
+
+function calcRemainingDays(expiryStr) {
+  if (!expiryStr) return 0;
+  const today = new Date(todayIST() + 'T00:00:00');
+  const expiry = new Date(expiryStr + 'T00:00:00');
+  return Math.ceil((expiry.getTime() - today.getTime()) / 86400000);
+}
+
+function getMembershipInfo(student) {
+  if (!student.isActiveAccount) {
+    return { code: 'disabled', label: 'Disabled', days: 0, badge: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300' };
+  }
+  const days = calcRemainingDays(student.membershipExpiry);
+  if (days < 0) return { code: 'expired', label: `Expired (${Math.abs(days)}d ago)`, days, badge: 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300' };
+  if (days === 0) return { code: 'expiring', label: 'Expires Today', days, badge: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' };
+  if (days <= 7) return { code: 'expiring', label: `${days}d left`, days, badge: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' };
+  return { code: 'active', label: `${days}d left`, days, badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' };
+}
+
+function fmtDate(dateStr) {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr + (dateStr.length === 10 ? 'T00:00:00' : ''));
+  if (isNaN(d)) return dateStr;
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function normalizeMobile(val) {
+  let digits = String(val || '').replace(/\D/g, '');
+  if (digits.length > 10 && digits.startsWith('91')) digits = digits.slice(-10);
+  if (digits.length > 10) digits = digits.slice(-10);
+  return digits;
+}
+
+function generateAccessCode(len = 6) {
+  const digits = '0123456789';
+  let code = '';
+  for (let i = 0; i < len; i++) {
+    code += digits[Math.floor(Math.random() * digits.length)];
+  }
+  return code;
+}
+
+function uid(prefix) {
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+}
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtINR(n) {
+  return '₹' + Number(n || 0).toLocaleString('en-IN');
+}
+
+function branchName(branchId) {
+  if (!branchId || branchId === 'ALL') return 'All Branches';
+  const b = state.branches.find(x => x.id === branchId);
+  return b ? b.name : branchId;
+}
+
+function toEmbedUrl(rawUrl, kind = 'pdf') {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+  // Google Drive sharing link -> /preview (works without Google Sign-in when set to Anyone with link)
+  const driveMatch = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([a-zA-Z0-9_-]+)/);
+  if (driveMatch) return `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
+  // YouTube -> embed
+  const ytMatch = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+  if (ytMatch) return `https://www.youtube.com/embed/${ytMatch[1]}?rel=0`;
+  return url;
+}
+
+function showToast(msg, type = 'success') {
+  const root = document.getElementById('toastRoot');
+  const el = document.createElement('div');
+  const palette = type === 'error'
+    ? 'bg-rose-600 text-white'
+    : type === 'warning'
+      ? 'bg-amber-500 text-white'
+      : 'bg-slate-900 dark:bg-indigo-600 text-white';
+  el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-xs font-semibold flex items-center gap-2.5 animate-in ${palette}`;
+  el.innerHTML = `<span class="flex-1">${esc(msg)}</span><button onclick="this.parentElement.remove()" class="opacity-75 hover:opacity-100">✕</button>`;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+// =============================================================================
+// INDEXEDDB HELPER (Local cache for small uploaded PDFs)
+// =============================================================================
+function openFilesDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPut(key, val) {
+  try {
+    const db = await openFilesDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(val, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) { console.warn('IDB put failed:', e); }
+}
+
+async function idbGet(key) {
+  try {
+    const db = await openFilesDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) { return null; }
+}
+
+async function idbDelete(key) {
+  try {
+    const db = await openFilesDB();
+    return new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch (e) { return false; }
+}
+
+// =============================================================================
+// INITIAL DEMO DATA (Kupda & Talwada branches with real IST-relative dates)
+// =============================================================================
+function buildDefaultState() {
+  const today = todayIST();
+  const branches = [
+    {
+      id: 'BR-KUPDA', name: 'Kupda Branch', code: 'SSL-KUP-01',
+      address: 'Main Bus Stand Road, Kupda, Banswara', seatCapacity: 54,
+      manager: 'Hemant Patel', phone: '9588292705',
+      wifiName: 'SSL-Kupda-5G', wifiPassword: 'Kupda@2026',
+      rules: 'Maintain pin-drop silence inside the AC reading hall. Keep mobile on silent mode. Carry your Digital ID card daily.'
+    },
+    {
+      id: 'BR-TALWADA', name: 'Talwada Branch', code: 'SSL-TAL-02',
+      address: 'Near Tripura Sundari Road, Talwada, Banswara', seatCapacity: 40,
+      manager: 'Deepak Patidar', phone: '9876543210',
+      wifiName: 'SSL-Talwada-Fiber', wifiPassword: 'Talwada@2026',
+      rules: 'Respect allotted seat timings. No phone calls inside the hall. Dispose waste responsibly.'
+    }
+  ];
+
+  const occupiedKupda = {
+    'A-15': { studentId: 'LIB-2026-001', shift: 'Full Day' },
+    'A-01': { studentId: 'LIB-2026-002', shift: 'Morning' },
+    'A-54': { studentId: 'LIB-2026-003', shift: 'Full Day' },
+    'A-03': { studentId: 'LIB-2026-004', shift: 'Evening' },
+    'A-06': { studentId: 'LIB-2026-005', shift: 'Full Day' }
+  };
+  const occupiedTalwada = {
+    'T-12': { studentId: 'LIB-2026-006', shift: 'Afternoon' },
+    'T-05': { studentId: 'LIB-2026-007', shift: 'Morning' }
+  };
+
+  const seats = [];
+  for (let i = 54; i >= 1; i--) {
+    const p = String(i).padStart(2, '0');
+    const id = `A-${p}`;
+    const occ = occupiedKupda[id];
+    if (occ) {
+      seats.push({ id, label: `A${p}`, branchId: 'BR-KUPDA', zone: 'Kupda Floor A (AC Silent Hall)', status: 'occupied', studentId: occ.studentId, shift: occ.shift, reservedNote: '' });
+    } else if (id === 'A-04' || id === 'A-09') {
+      seats.push({ id, label: `A${p}`, branchId: 'BR-KUPDA', zone: 'Kupda Floor A (AC Silent Hall)', status: 'reserved', studentId: null, shift: 'Full Day', reservedNote: 'Reserved VIP Cubicle' });
+    } else {
+      seats.push({ id, label: `A${p}`, branchId: 'BR-KUPDA', zone: 'Kupda Floor A (AC Silent Hall)', status: 'available', studentId: null, shift: i % 3 === 0 ? 'Morning' : i % 2 === 0 ? 'Evening' : 'Full Day', reservedNote: '' });
+    }
+  }
+  for (let i = 40; i >= 1; i--) {
+    const p = String(i).padStart(2, '0');
+    const id = `T-${p}`;
+    const occ = occupiedTalwada[id];
+    if (occ) {
+      seats.push({ id, label: `T${p}`, branchId: 'BR-TALWADA', zone: 'Talwada Main Reading Hall', status: 'occupied', studentId: occ.studentId, shift: occ.shift, reservedNote: '' });
+    } else if (id === 'T-02') {
+      seats.push({ id, label: `T${p}`, branchId: 'BR-TALWADA', zone: 'Talwada Main Reading Hall', status: 'reserved', studentId: null, shift: 'Full Day', reservedNote: 'Reserved for Topper' });
+    } else {
+      seats.push({ id, label: `T${p}`, branchId: 'BR-TALWADA', zone: 'Talwada Main Reading Hall', status: 'available', studentId: null, shift: i % 2 === 0 ? 'Full Day' : 'Morning', reservedNote: '' });
+    }
+  }
+
+  const students = [
+    { id: 'LIB-2026-001', name: 'Aarav Sharma', branchId: 'BR-KUPDA', mobile: '9876543210', accessCode: '482913', email: 'aarav.sharma@study.in', address: 'Kupda, Banswara', gender: 'Male', isVip: false, planType: 'Full Day', lockerNo: 'L-12', registrationDate: addDays(today, -180), seatNumber: 'A-15', monthlyFee: 700, paidAmount: 700, dueAmount: 0, membershipStart: addDays(today, -14), membershipExpiry: addDays(today, 16), paymentStatus: 'Paid', isActiveAccount: true, targetExam: 'UPSC CSE / State PCS' },
+    { id: 'LIB-2026-002', name: 'Priya Patel', branchId: 'BR-KUPDA', mobile: '9876543211', accessCode: '739204', email: 'priya.patel@study.in', address: 'Kupda Main Road, Banswara', gender: 'Female', isVip: true, planType: 'Morning', lockerNo: 'L-04', registrationDate: addDays(today, -140), seatNumber: 'A-01', monthlyFee: 700, paidAmount: 700, dueAmount: 0, membershipStart: addDays(today, -27), membershipExpiry: addDays(today, 3), paymentStatus: 'Paid', isActiveAccount: true, targetExam: 'SSC CGL Tier-II' },
+    { id: 'LIB-2026-003', name: 'Deepak Patidar', branchId: 'BR-KUPDA', mobile: '9588292705', accessCode: '615842', email: 'deepak.kupda@study.in', address: 'Kupda, Banswara', gender: 'Male', isVip: false, planType: 'Full Day', lockerNo: 'L-01', registrationDate: addDays(today, -200), seatNumber: 'A-54', monthlyFee: 700, paidAmount: 700, dueAmount: 0, membershipStart: addDays(today, -36), membershipExpiry: addDays(today, -6), paymentStatus: 'Overdue', isActiveAccount: true, targetExam: 'IBPS PO & Banking' },
+    { id: 'LIB-2026-004', name: 'Sneha Gupta', branchId: 'BR-KUPDA', mobile: '9876543213', accessCode: '920417', email: 'sneha.g@study.in', address: 'Kupda Sector 2, Banswara', gender: 'Female', isVip: false, planType: 'Evening', lockerNo: 'None', registrationDate: addDays(today, -95), seatNumber: 'A-03', monthlyFee: 700, paidAmount: 400, dueAmount: 300, membershipStart: addDays(today, -29), membershipExpiry: addDays(today, 1), paymentStatus: 'Pending', isActiveAccount: true, targetExam: 'NEET PG / Medical' },
+    { id: 'LIB-2026-005', name: 'Vikramaditya Singh', branchId: 'BR-KUPDA', mobile: '9876543214', accessCode: '304825', email: 'vikram.rathore@study.in', address: 'Kupda, Banswara', gender: 'Male', isVip: true, planType: 'Full Day', lockerNo: 'L-08', registrationDate: today, seatNumber: 'A-06', monthlyFee: 700, paidAmount: 700, dueAmount: 0, membershipStart: today, membershipExpiry: addDays(today, 30), paymentStatus: 'Paid', isActiveAccount: true, targetExam: 'Railway RRB NTPC' },
+    { id: 'LIB-2026-006', name: 'Ananya Deshmukh', branchId: 'BR-TALWADA', mobile: '9876543215', accessCode: '548190', email: 'ananya.d@study.in', address: 'Main Market, Talwada', gender: 'Female', isVip: false, planType: 'Afternoon', lockerNo: 'T-19', registrationDate: addDays(today, -120), seatNumber: 'T-12', monthlyFee: 700, paidAmount: 500, dueAmount: 200, membershipStart: addDays(today, -23), membershipExpiry: addDays(today, 7), paymentStatus: 'Pending', isActiveAccount: true, targetExam: 'RPSC 1st Grade' },
+    { id: 'LIB-2026-007', name: 'Kabir Khan', branchId: 'BR-TALWADA', mobile: '9876543216', accessCode: '812639', email: 'kabir.k@study.in', address: 'Talwada Bus Stand, Banswara', gender: 'Male', isVip: false, planType: 'Morning', lockerNo: 'T-21', registrationDate: addDays(today, -45), seatNumber: 'T-05', monthlyFee: 700, paidAmount: 700, dueAmount: 0, membershipStart: today, membershipExpiry: addDays(today, 30), paymentStatus: 'Paid', isActiveAccount: true, targetExam: 'REET Mains / Patwar' }
+  ];
+
+  const receipts = [
+    { id: 'RCP-2026-8801', branchId: 'BR-KUPDA', studentId: 'LIB-2026-001', studentName: 'Aarav Sharma', seatNumber: 'A-15', amount: 700, durationMonths: 1, mode: 'UPI', date: addDays(today, -14), status: 'Verified', remarks: 'Kupda Branch Renewal' },
+    { id: 'RCP-2026-8802', branchId: 'BR-KUPDA', studentId: 'LIB-2026-002', studentName: 'Priya Patel', seatNumber: 'A-01', amount: 700, durationMonths: 1, mode: 'Online', date: addDays(today, -27), status: 'Verified', remarks: 'AC Cabin Seat Renewal' },
+    { id: 'RCP-2026-8803', branchId: 'BR-KUPDA', studentId: 'LIB-2026-005', studentName: 'Vikramaditya Singh', seatNumber: 'A-06', amount: 700, durationMonths: 1, mode: 'Cash', date: today, status: 'Verified', remarks: 'New Enrollment (Kupda)' },
+    { id: 'RCP-2026-8804', branchId: 'BR-TALWADA', studentId: 'LIB-2026-007', studentName: 'Kabir Khan', seatNumber: 'T-05', amount: 700, durationMonths: 1, mode: 'UPI', date: today, status: 'Verified', remarks: 'Renewal (Talwada Branch)' },
+    { id: 'RCP-2026-8805', branchId: 'BR-KUPDA', studentId: 'LIB-2026-003', studentName: 'Deepak Patidar', seatNumber: 'A-54', amount: 700, durationMonths: 1, mode: 'Cash', date: addDays(today, -36), status: 'Verified', remarks: 'Previous Month Plan' }
+  ];
+
+  const expenses = [
+    { id: 'EXP-101', branchId: 'BR-KUPDA', title: 'Kupda High-Speed Fiber Wi-Fi Bill', category: 'Internet', amount: 899, date: addDays(today, -4) },
+    { id: 'EXP-102', branchId: 'BR-KUPDA', title: 'RO Chilled Water Service (Kupda)', category: 'Maintenance', amount: 350, date: today },
+    { id: 'EXP-103', branchId: 'BR-TALWADA', title: 'Daily Newspapers & Magazines (Talwada)', category: 'Magazines', amount: 320, date: today }
+  ];
+
+  const enquiries = [
+    { id: 'ENQ-01', branchId: 'BR-KUPDA', name: 'Harshvardhan Joshi', mobile: '9414011223', shift: 'Full Day', date: today, note: 'Looking for corner AC cabin in Kupda branch', status: 'Hot' },
+    { id: 'ENQ-02', branchId: 'BR-TALWADA', name: 'Meenal Chouhan', mobile: '9829044556', shift: 'Morning', date: addDays(today, -1), note: 'Preparing for RPSC 1st Grade at Talwada branch', status: 'Follow-Up' }
+  ];
+
+  const tests = [
+    {
+      id: 'TEST-2026-01', branchId: 'ALL', published: true, mode: 'anytime',
+      title: 'All-India GS & Current Affairs Mock #14',
+      category: 'Full-Length Mock', subject: 'General Studies & Current Affairs',
+      durationMinutes: 15, startDate: addDays(today, -5) + 'T08:00', endDate: addDays(today, 30) + 'T23:59',
+      marksPerQuestion: 2, negativeMarking: 0.5, optionCount: 4,
+      randomizeQuestions: false, randomizeOptions: false,
+      questions: [
+        { id: 'Q1', text: 'Which city hosted the 2026 Commonwealth Games (reshaped edition)?', options: ['Glasgow, Scotland', 'Melbourne, Australia', 'Birmingham, UK', 'Toronto, Canada'], correctIndex: 0, explanation: 'Glasgow, Scotland hosted the 2026 Commonwealth Games following Victoria’s withdrawal, featuring a streamlined 10-sport program.', subject: 'Current Affairs', topic: 'International Sports', difficulty: 'Easy' },
+        { id: 'Q2', text: 'Under the Indian Constitution, which Article empowers the President to promulgate Ordinances during the recess of Parliament?', options: ['Article 110', 'Article 123', 'Article 143', 'Article 213'], correctIndex: 1, explanation: 'Article 123 grants the President ordinance-making power when Parliament is not in session. Article 213 gives similar power to Governors.', subject: 'Indian Polity', topic: 'Executive Powers', difficulty: 'Medium' },
+        { id: 'Q3', text: 'ISRO’s Gaganyaan Mission uncrewed test flight (G1) utilizes which human-rated launch vehicle?', options: ['PSLV-XL', 'GSLV Mk-II', 'HLVM3 (Human Rated LVM3)', 'SSLV-D3'], correctIndex: 2, explanation: 'ISRO reconfigured its heavy-lift LVM3 rocket to meet human-rating safety requirements, naming it HLVM3 with a Crew Escape System.', subject: 'Science & Tech', topic: 'Space Missions', difficulty: 'Medium' },
+        { id: 'Q4', text: 'If the Repo Rate is increased by the RBI MPC by 50 bps, what is the immediate intended impact?', options: ['Expansion of excess liquidity in commercial banks', 'Reduction in borrowing cost for retail home loans', 'Curbing inflationary pressures by making credit dearer', 'Automatic devaluation of the Indian Rupee'], correctIndex: 2, explanation: 'Hiking the Repo Rate increases borrowing costs for commercial banks, leading to higher lending rates that curb demand-pull inflation.', subject: 'Indian Economy', topic: 'Monetary Policy', difficulty: 'Hard' },
+        { id: 'Q5', text: 'The Tropic of Cancer (23.5° N) passes through which districts of Southern Rajasthan?', options: ['Udaipur and Chittorgarh', 'Banswara and Dungarpur', 'Sirohi and Jalore', 'Kota and Jhalawar'], correctIndex: 1, explanation: 'In Rajasthan, the Tropic of Cancer passes through the southern tip of Dungarpur and right through Banswara district (Kushalgarh tehsil).', subject: 'Geography', topic: 'Indian Physical Geography', difficulty: 'Easy' }
+      ]
+    },
+    {
+      id: 'TEST-2026-02', branchId: 'ALL', published: true, mode: 'anytime',
+      title: 'IBPS & Banking Quant Speed Test (5-Options)',
+      category: 'Subject-Wise Test', subject: 'Quantitative Aptitude & Reasoning',
+      durationMinutes: 10, startDate: addDays(today, -3) + 'T09:00', endDate: addDays(today, 45) + 'T23:59',
+      marksPerQuestion: 1, negativeMarking: 0.25, optionCount: 5,
+      randomizeQuestions: true, randomizeOptions: false,
+      questions: [
+        { id: 'QB1', text: 'A student reads 45 pages/hr for 3 hours, and 35 pages/hr for the next 2 hours. Average pages per hour?', options: ['38 pages', '40 pages', '41 pages', '42.5 pages', 'None of these'], correctIndex: 2, explanation: 'Total pages = 135 + 70 = 205 pages over 5 hours = 41 pages/hr.', subject: 'Quant', topic: 'Averages', difficulty: 'Easy' },
+        { id: 'QB2', text: 'If the monthly library fee of ₹700 gets a 10% annual discount, how much is saved over 12 months?', options: ['₹740', '₹840', '₹920', '₹800', '₹880'], correctIndex: 1, explanation: 'Annual fee = ₹8,400. 10% discount = ₹840.', subject: 'Quant', topic: 'Percentage & Discount', difficulty: 'Easy' },
+        { id: 'QB3', text: 'Find the missing number: 7, 15, 31, 63, 127, ?', options: ['254', '255', '256', '245', '263'], correctIndex: 1, explanation: 'Pattern is ×2 + 1: 127 × 2 + 1 = 255.', subject: 'Reasoning', topic: 'Number Series', difficulty: 'Medium' },
+        { id: 'QB4', text: 'Two trains (180m and 220m) run in opposite directions at 40 km/hr and 50 km/hr. Crossing time?', options: ['12 sec', '14 sec', '16 sec', '18 sec', '20 sec'], correctIndex: 2, explanation: 'Distance = 400m. Relative speed = 90 km/hr = 25 m/s. Time = 400 / 25 = 16 sec.', subject: 'Quant', topic: 'Time, Speed & Distance', difficulty: 'Medium' }
+      ]
+    }
+  ];
+
+  const testAttempts = [
+    { id: 'ATT-2026-901', testId: 'TEST-2026-02', testTitle: 'IBPS & Banking Quant Speed Test (5-Options)', studentId: 'LIB-2026-001', studentName: 'Aarav Sharma', branchId: 'BR-KUPDA', date: nowISTString(), submittedAt: Date.now() - 86400000, totalQuestions: 4, correct: 3, incorrect: 1, unattempted: 0, totalMarks: 2.75, maxMarks: 4, percentage: 68.75, accuracy: 75, timeTakenSeconds: 312, answers: { QB1: 2, QB2: 1, QB3: 0, QB4: 2 } }
+  ];
+
+  const materials = [
+    {
+      id: 'PDF-2026-12', kind: 'pdf', branchId: 'ALL', title: 'Monthly Current Affairs Master Digest',
+      month: 'December', year: '2026', subject: 'Current Affairs', published: true, uploadDate: today,
+      pages: 68, size: '4.2 MB', url: '', pairedPdfUrl: '', chunked: false, chunkCount: 0,
+      description: 'Comprehensive coverage of climate summits, RBI policy review, national awards, and Rajasthan special updates.',
+      highlights: [
+        '1. National Affairs: Key parliamentary bills and digital governance updates.',
+        '2. Economy & Banking: Latest RBI Monetary Policy Review & GDP projections.',
+        '3. Science & Space: ISRO Gaganyaan milestones and defense exercises.',
+        '4. Rajasthan Special: Mahi-Banswara Atomic Power Project progress.'
+      ]
+    },
+    {
+      id: 'NOTE-2026-01', kind: 'note', branchId: 'ALL', title: 'Indian Polity Quick Revision — Articles 1 to 51A',
+      month: 'December', year: '2026', subject: 'Indian Polity', published: true, uploadDate: addDays(today, -2),
+      pages: 18, size: '1.4 MB', url: '', pairedPdfUrl: '', chunked: false, chunkCount: 0,
+      description: 'High-yield tabular notes covering Fundamental Rights, Writs, DPSPs, and Fundamental Duties.',
+      highlights: [
+        'Article 14-18: Right to Equality quick mnemonic sheet.',
+        'Article 32: Five Writs comparison table (Habeas Corpus, Mandamus, etc.).',
+        'Important Constitutional Amendments (42nd, 44th, 73rd, 86th, 101st).'
+      ]
+    }
+  ];
+
+  const notices = [
+    { id: 'NOTIF-1', branchId: 'ALL', targetStudentId: 'ALL', type: 'pdf', isSlide: true, title: 'New PDF Uploaded: Monthly Current Affairs Digest', message: 'The latest Master Digest is now live in Current Affairs. Active members of Kupda & Talwada branches can read it now.', date: nowISTString(), createdAt: Date.now() - 3600000 },
+    { id: 'NOTIF-2', branchId: 'ALL', targetStudentId: 'ALL', type: 'test', isSlide: true, title: 'New Mock Test Live: All-India GS Mock #14', message: 'Attempt the latest General Studies & Current Affairs Mock Test directly from your Student App.', date: nowISTString(), createdAt: Date.now() - 7200000 },
+    { id: 'NOTIF-3', branchId: 'BR-KUPDA', targetStudentId: 'ALL', type: 'announcement', isSlide: true, title: 'Kupda Branch High-Speed Wi-Fi Upgraded', message: 'Dual-band fiber Wi-Fi is active in Kupda Floor A. Active members can view the password in the Student App.', date: nowISTString(), createdAt: Date.now() - 86400000 }
+  ];
+
+  const deskRequests = [
+    { id: 'REQ-DEMO-1', branchId: 'BR-KUPDA', studentId: 'LIB-2026-002', studentName: 'Priya Patel', seatNumber: 'A-01', type: 'Seat Change', message: 'Could I shift to a corner AC seat next month if A-04 opens up?', status: 'Pending', adminReply: '', createdAt: Date.now() - 4000000, updatedAt: Date.now() - 4000000 }
+  ];
+
+  return {
+    settings: {
+      libraryName: 'Super Study Library',
+      adminPhone: '9588292705',
+      defaultMonthlyFee: 700,
+      studentAppUrl: window.location.href.replace(/admin\.html.*$/i, 'student.html').replace(/#.*$/, ''),
+      darkMode: false,
+      lastSyncAt: null,
+      whatsappCredits: { total: 50, used: 0 }
+    },
+    branches,
+    seats,
+    students,
+    receipts,
+    expenses,
+    enquiries,
+    tests,
+    testAttempts,
+    materials,
+    notices,
+    deskRequests
+  };
+}
+
+// =============================================================================
+// STATE LOAD / SAVE
+// =============================================================================
+let state = loadState();
+let currentTab = 'overview';
+let selectedBranchId = 'ALL';
+let studentSearch = '';
+let studentStatusFilter = 'all';
+let materialKindFilter = 'all';
+let leaderboardTestFilter = 'ALL';
+let chartRevenue = null;
+let chartOccupancy = null;
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const def = buildDefaultState();
+      return { ...def, ...parsed, settings: { ...def.settings, ...(parsed.settings || {}) } };
+    }
+  } catch (e) { console.warn('Failed reading local state:', e); }
+  return buildDefaultState();
+}
+
+function saveLocalState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (e) {
+    console.warn('localStorage quota warning:', e);
+    showToast('Browser storage nearly full. Consider using Drive URLs for PDFs.', 'warning');
+  }
+  mirrorSharedLocalSnapshot();
+}
+
+function mirrorSharedLocalSnapshot() {
+  // Mirrors sanitized + student-accessible data for zero-config same-browser local testing
+  try {
+    const sanitizedSeats = state.seats.map(s => ({
+      id: s.id, label: s.label, branchId: s.branchId, zone: s.zone,
+      status: s.status, shift: s.shift, reservedNote: s.reservedNote || ''
+    }));
+    const branchWifi = state.branches.map(b => ({
+      branchId: b.id, wifiName: b.wifiName || '', wifiPassword: b.wifiPassword || '', rules: b.rules || ''
+    }));
+    const publicBranches = state.branches.map(b => ({
+      id: b.id, name: b.name, code: b.code, address: b.address,
+      seatCapacity: b.seatCapacity, manager: b.manager, phone: b.phone
+    }));
+    localStorage.setItem(SHARED_PREFIX + 'branches', JSON.stringify(publicBranches));
+    localStorage.setItem(SHARED_PREFIX + 'wifi', JSON.stringify(branchWifi));
+    localStorage.setItem(SHARED_PREFIX + 'seats', JSON.stringify(sanitizedSeats));
+    localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(state.students));
+    localStorage.setItem(SHARED_PREFIX + 'notices', JSON.stringify(state.notices));
+    localStorage.setItem(SHARED_PREFIX + 'tests', JSON.stringify(state.tests));
+    localStorage.setItem(SHARED_PREFIX + 'attempts', JSON.stringify(state.testAttempts));
+    localStorage.setItem(SHARED_PREFIX + 'materials', JSON.stringify(state.materials));
+    localStorage.setItem(SHARED_PREFIX + 'receipts', JSON.stringify(state.receipts));
+    localStorage.setItem(SHARED_PREFIX + 'requests', JSON.stringify(state.deskRequests));
+    localStorage.setItem(SHARED_PREFIX + 'meta', JSON.stringify({
+      libraryName: state.settings.libraryName,
+      adminPhone: state.settings.adminPhone
+    }));
+    if (broadcast) broadcast.postMessage({ type: 'SSL_DATA_UPDATED', source: 'admin', ts: Date.now() });
+  } catch (e) { console.warn('Shared mirror error:', e); }
+}
+
+// =============================================================================
+// SILENT FIRESTORE CLOUD BRIDGE (With Echo Guard + Auth + Local Fallback)
+// =============================================================================
+const CloudBridge = {
+  db: null,
+  auth: null,
+  user: null,
+  connected: false,
+  applyingRemote: false,
+  unsubs: [],
+
+  isConfigured() {
+    return !!(FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && !String(FIREBASE_CONFIG.apiKey).startsWith('YOUR_') && FIREBASE_CONFIG.projectId);
+  },
+
+  init() {
+    if (!this.isConfigured() || typeof firebase === 'undefined') {
+      this.connected = false;
+      this.updateUI();
+      return;
+    }
+    try {
+      if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+      this.db = firebase.firestore();
+      this.auth = firebase.auth();
+      this.connected = true;
+
+      this.auth.onAuthStateChanged((user) => {
+        this.user = user;
+        this.updateUI();
+        if (user) {
+          this.attachListeners();
+        } else {
+          // Still attempt read listeners if user chose open/test rules during setup
+          this.attachListeners();
+        }
+      });
+      this.updateUI();
+    } catch (e) {
+      console.error('Firebase init failed:', e);
+      this.connected = false;
+      this.updateUI();
+    }
+  },
+
+  updateUI() {
+    const isCloud = this.connected;
+    const isAuthed = !!this.user;
+    const dot = document.getElementById('cloudDot');
+    const lbl = document.getElementById('cloudLabel');
+    const sideBtn = document.getElementById('sidebarCloudBtn');
+    const hdrBadge = document.getElementById('headerSyncBadge');
+
+    if (isCloud) {
+      const text = isAuthed ? 'Cloud Linked ✓' : 'Cloud (Sign In)';
+      const cls = isAuthed
+        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/50'
+        : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800/50';
+      if (dot) dot.className = `w-2 h-2 rounded-full ${isAuthed ? 'bg-emerald-500' : 'bg-sky-500'}`;
+      if (lbl) lbl.textContent = text;
+      if (sideBtn) sideBtn.className = `w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold border hover:opacity-90 ${cls}`;
+      if (hdrBadge) {
+        hdrBadge.className = `hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold border ${cls}`;
+        hdrBadge.innerHTML = `<span class="w-2 h-2 rounded-full ${isAuthed ? 'bg-emerald-500' : 'bg-sky-500'}"></span><span>${text}</span>`;
+      }
+    } else {
+      if (dot) dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+      if (lbl) lbl.textContent = 'Local Mode';
+      if (hdrBadge) {
+        hdrBadge.className = 'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold border border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300';
+        hdrBadge.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-500"></span><span>Local Mode</span>';
+      }
+    }
+  },
+
+  detachListeners() {
+    this.unsubs.forEach(fn => { try { fn(); } catch (e) {} });
+    this.unsubs = [];
+  },
+
+  attachListeners() {
+    if (!this.db) return;
+    this.detachListeners();
+
+    // Real-time two-way listener for student-submitted Mock Test attempts
+    this.unsubs.push(
+      this.db.collection('test_attempts').onSnapshot((snap) => {
+        if (snap.empty && state.testAttempts.length > 0) return;
+        this.applyingRemote = true;
+        try {
+          state.testAttempts = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+          saveLocalState();
+          if (currentTab === 'tests' || currentTab === 'overview') render();
+        } finally { this.applyingRemote = false; }
+      }, (err) => console.warn('test_attempts listener:', err.message))
+    );
+
+    // Real-time two-way listener for student Desk Requests
+    this.unsubs.push(
+      this.db.collection('desk_requests').onSnapshot((snap) => {
+        this.applyingRemote = true;
+        try {
+          if (!snap.empty) {
+            state.deskRequests = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+            saveLocalState();
+            updatePendingBadge();
+            if (currentTab === 'requests' || currentTab === 'overview') render();
+          }
+        } finally { this.applyingRemote = false; }
+      }, (err) => console.warn('desk_requests listener:', err.message))
+    );
+
+    // Real-time listener for student PIN updates on students/{mobile}
+    this.unsubs.push(
+      this.db.collection('students').onSnapshot((snap) => {
+        if (snap.empty) return;
+        this.applyingRemote = true;
+        try {
+          let changed = false;
+          snap.docChanges().forEach((ch) => {
+            if (ch.type === 'modified') {
+              const data = ch.doc.data();
+              const idx = state.students.findIndex(s => normalizeMobile(s.mobile) === ch.doc.id || s.id === data.id);
+              if (idx >= 0 && state.students[idx].accessCode !== data.accessCode) {
+                state.students[idx].accessCode = data.accessCode;
+                state.students[idx].pinUpdatedAt = data.pinUpdatedAt || Date.now();
+                changed = true;
+              }
+            }
+          });
+          if (changed) {
+            saveLocalState();
+            if (currentTab === 'students') render();
+          }
+        } finally { this.applyingRemote = false; }
+      }, (err) => console.warn('students listener:', err.message))
+    );
+  },
+
+  async pushDoc(col, docId, data, merge = true) {
+    if (!this.connected || !this.db || this.applyingRemote) return false;
+    try {
+      await this.db.collection(col).doc(String(docId)).set({ ...data, updatedAt: Date.now() }, { merge });
+      state.settings.lastSyncAt = nowISTString();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
+    } catch (e) {
+      console.warn(`Firestore write failed [${col}/${docId}]:`, e.message);
+      return false;
+    }
+  },
+
+  async deleteDoc(col, docId) {
+    if (!this.connected || !this.db || this.applyingRemote) return false;
+    try {
+      await this.db.collection(col).doc(String(docId)).delete();
+      state.settings.lastSyncAt = nowISTString();
+      return true;
+    } catch (e) {
+      console.warn(`Firestore delete failed [${col}/${docId}]:`, e.message);
+      return false;
+    }
+  },
+
+  sanitizeSeat(s) {
+    return { id: s.id, label: s.label, branchId: s.branchId, zone: s.zone, status: s.status, shift: s.shift, reservedNote: s.reservedNote || '' };
+  },
+
+  sanitizeBranch(b) {
+    return { id: b.id, name: b.name, code: b.code, address: b.address, seatCapacity: b.seatCapacity, manager: b.manager, phone: b.phone };
+  },
+
+  async pushBranch(b) {
+    await this.pushDoc('branches', b.id, this.sanitizeBranch(b));
+    await this.pushDoc('branch_wifi', b.id, { branchId: b.id, wifiName: b.wifiName || '', wifiPassword: b.wifiPassword || '', rules: b.rules || '' });
+  },
+
+  async pushStudent(s, oldMobile = null) {
+    const mobile = normalizeMobile(s.mobile);
+    if (oldMobile && oldMobile !== mobile) {
+      await this.deleteDoc('students', oldMobile);
+    }
+    await this.pushDoc('students', mobile, { ...s, mobile });
+  },
+
+  async pushSeat(s) {
+    await this.pushDoc('seat_map', s.id, this.sanitizeSeat(s));
+  },
+
+  async pushMaterialChunks(materialId, base64DataUrl) {
+    if (!this.connected || !this.db) return 0;
+    const chunks = [];
+    for (let i = 0; i < base64DataUrl.length; i += CHUNK_CHAR_SIZE) {
+      chunks.push(base64DataUrl.slice(i, i + CHUNK_CHAR_SIZE));
+    }
+    for (let i = 0; i < chunks.length; i++) {
+      await this.pushDoc('material_chunks', `${materialId}_${i}`, { materialId, index: i, data: chunks[i] }, false);
+    }
+    return chunks.length;
+  },
+
+  async deleteMaterialChunks(materialId, chunkCount) {
+    if (!this.connected || !this.db) return;
+    for (let i = 0; i < (chunkCount || 0); i++) {
+      await this.deleteDoc('material_chunks', `${materialId}_${i}`);
+    }
+  },
+
+  async pushAllLocalData() {
+    if (!this.connected || !this.db) {
+      showToast('Paste your FIREBASE_CONFIG first to sync to the cloud.', 'warning');
+      return;
+    }
+    showToast('Migrating all data to Firestore...', 'success');
+    try {
+      let count = 0;
+      const tasks = [];
+      state.branches.forEach(b => tasks.push(this.pushBranch(b)));
+      state.seats.forEach(s => tasks.push(this.pushSeat(s)));
+      state.students.forEach(s => tasks.push(this.pushStudent(s)));
+      state.receipts.forEach(r => tasks.push(this.pushDoc('receipts', r.id, r)));
+      state.expenses.forEach(x => tasks.push(this.pushDoc('admin_expenses', x.id, x)));
+      state.enquiries.forEach(q => tasks.push(this.pushDoc('admin_enquiries', q.id, q)));
+      state.tests.forEach(t => tasks.push(this.pushDoc('tests', t.id, t)));
+      state.testAttempts.forEach(a => tasks.push(this.pushDoc('test_attempts', a.id, a)));
+      state.materials.forEach(m => tasks.push(this.pushDoc('materials', m.id, m)));
+      state.notices.forEach(n => tasks.push(this.pushDoc('notices', n.id, n)));
+      state.deskRequests.forEach(r => tasks.push(this.pushDoc('desk_requests', r.id, r)));
+      tasks.push(this.pushDoc('admin_settings', 'main', state.settings));
+
+      // Execute in chunks of 15 to avoid overwhelming connection
+      for (let i = 0; i < tasks.length; i += 15) {
+        const res = await Promise.all(tasks.slice(i, i + 15));
+        count += res.length;
+      }
+      state.settings.lastSyncAt = nowISTString();
+      saveLocalState();
+      showToast(`Cloud sync complete! Pushed ${count} records to Firestore.`);
+      if (document.getElementById('cloudModalContent')) openCloudModal();
+    } catch (e) {
+      showToast('Cloud push error: ' + e.message, 'error');
+    }
+  },
+
+  async pullAllFromCloud() {
+    if (!this.connected || !this.db) {
+      showToast('Firebase is not configured yet.', 'warning');
+      return;
+    }
+    this.applyingRemote = true;
+    try {
+      const fetchCol = async (name) => {
+        try {
+          const snap = await this.db.collection(name).get();
+          return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        } catch (e) { console.warn(`Pull ${name} skipped:`, e.message); return null; }
+      };
+      const [branches, wifi, seats, students, receipts, expenses, enquiries, tests, attempts, materials, notices, requests] = await Promise.all([
+        fetchCol('branches'), fetchCol('branch_wifi'), fetchCol('seat_map'),
+        fetchCol('students'), fetchCol('receipts'), fetchCol('admin_expenses'),
+        fetchCol('admin_enquiries'), fetchCol('tests'), fetchCol('test_attempts'),
+        fetchCol('materials'), fetchCol('notices'), fetchCol('desk_requests')
+      ]);
+
+      if (branches && branches.length) {
+        const wifiMap = {};
+        (wifi || []).forEach(w => { wifiMap[w.branchId || w.id] = w; });
+        state.branches = branches.map(b => ({ ...b, ...(wifiMap[b.id] || {}) }));
+      }
+      if (seats && seats.length) {
+        const studentBySeat = {};
+        (students || state.students).forEach(s => { if (s.seatNumber) studentBySeat[s.seatNumber] = s.id; });
+        state.seats = seats.map(s => ({ ...s, studentId: s.status === 'occupied' ? (studentBySeat[s.id] || null) : null }));
+      }
+      if (students && students.length) state.students = students;
+      if (receipts) state.receipts = receipts.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      if (expenses) state.expenses = expenses.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      if (enquiries) state.enquiries = enquiries;
+      if (tests && tests.length) state.tests = tests;
+      if (attempts) state.testAttempts = attempts.sort((a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
+      if (materials) state.materials = materials;
+      if (notices) state.notices = notices.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (requests) state.deskRequests = requests.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      state.settings.lastSyncAt = nowISTString();
+      saveLocalState();
+      render();
+      showToast('Pulled latest records from Firestore ✓');
+    } catch (e) {
+      showToast('Pull failed: ' + e.message, 'error');
+    } finally {
+      this.applyingRemote = false;
+    }
+  }
+};
+
+// Listen to local student submissions via BroadcastChannel (for local mode testing)
+if (broadcast) {
+  broadcast.onmessage = (ev) => {
+    if (!ev.data || ev.data.source === 'admin') return;
+    if (ev.data.type === 'SSL_STUDENT_UPDATE') {
+      try {
+        const attempts = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'attempts') || 'null');
+        const reqs = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'requests') || 'null');
+        const studs = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || 'null');
+        if (attempts) state.testAttempts = attempts;
+        if (reqs) state.deskRequests = reqs;
+        if (studs) state.students = studs;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        updatePendingBadge();
+        render();
+        if (ev.data.toast) showToast(ev.data.toast, 'success');
+      } catch (e) {}
+    }
+  };
+}
+
+// =============================================================================
+// NAVIGATION & FILTERING
+// =============================================================================
+const NAV_ITEMS = [
+  { id: 'overview', label: 'Dashboard', icon: 'layout-dashboard' },
+  { id: 'students', label: 'Students & Codes', icon: 'users' },
+  { id: 'seats', label: 'Seat Grid', icon: 'armchair' },
+  { id: 'fees', label: 'Fees & Expenses', icon: 'indian-rupee' },
+  { id: 'tests', label: 'Mock Tests & Ranks', icon: 'clipboard-list' },
+  { id: 'materials', label: 'PDFs, Notes & Videos', icon: 'file-text' },
+  { id: 'notices', label: 'Notices & Slides', icon: 'megaphone' },
+  { id: 'requests', label: 'Desk Requests', icon: 'inbox' },
+  { id: 'settings', label: 'Settings & Cloud', icon: 'settings' }
+];
+
+function toggleSidebar(open) {
+  const sb = document.getElementById('sidebar');
+  const ov = document.getElementById('sidebarOverlay');
+  if (open) { sb.classList.remove('-translate-x-full'); ov.classList.remove('hidden'); }
+  else { sb.classList.add('-translate-x-full'); ov.classList.add('hidden'); }
+}
+
+function switchTab(id) {
+  currentTab = id;
+  toggleSidebar(false);
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function setSelectedBranch(val) {
+  selectedBranchId = val;
+  render();
+}
+
+function toggleDarkMode() {
+  state.settings.darkMode = !state.settings.darkMode;
+  document.documentElement.classList.toggle('dark', !!state.settings.darkMode);
+  saveLocalState();
+  if (currentTab === 'overview') renderCharts();
+}
+
+function byBranch(list) {
+  if (selectedBranchId === 'ALL') return list;
+  return list.filter(x => x.branchId === selectedBranchId || x.branchId === 'ALL' || !x.branchId);
+}
+
+function byExactBranch(list) {
+  if (selectedBranchId === 'ALL') return list;
+  return list.filter(x => x.branchId === selectedBranchId);
+}
+
+function updatePendingBadge() {
+  const pending = state.deskRequests.filter(r => r.status === 'Pending').length;
+  const hdr = document.getElementById('headerReqBadge');
+  if (hdr) {
+    hdr.textContent = pending;
+    hdr.classList.toggle('hidden', pending === 0);
+  }
+}
+
+function renderNav() {
+  const pending = state.deskRequests.filter(r => r.status === 'Pending').length;
+  document.getElementById('navMenu').innerHTML = NAV_ITEMS.map(item => {
+    const active = currentTab === item.id;
+    return `
+      <button onclick="switchTab('${item.id}')" class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition ${
+        active
+          ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-500/25'
+          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+      }">
+        <span class="flex items-center gap-2.5">
+          <i data-lucide="${item.icon}" class="w-4 h-4"></i>
+          <span>${item.label}</span>
+        </span>
+        ${item.id === 'requests' && pending > 0
+          ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold ${active ? 'bg-white/25 text-white' : 'bg-rose-500 text-white'}">${pending}</span>`
+          : ''}
+      </button>
+    `;
+  }).join('');
+
+  const bf = document.getElementById('branchFilter');
+  bf.innerHTML = `<option value="ALL">All Branches</option>` +
+    state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+  bf.value = selectedBranchId;
+
+  document.getElementById('brandTitle').textContent = state.settings.libraryName || 'Super Study Library';
+  updatePendingBadge();
+}
+
+function render() {
+  renderNav();
+  const titleEl = document.getElementById('pageTitle');
+  const subEl = document.getElementById('pageSubtitle');
+  const main = document.getElementById('mainContent');
+  const bLabel = selectedBranchId === 'ALL' ? `All Branches (${state.branches.length})` : branchName(selectedBranchId);
+  subEl.textContent = `${bLabel} • ${fmtDate(todayIST())}`;
+
+  if (chartRevenue) { chartRevenue.destroy(); chartRevenue = null; }
+  if (chartOccupancy) { chartOccupancy.destroy(); chartOccupancy = null; }
+
+  const titles = {
+    overview: 'Dashboard Overview',
+    students: 'Students & Access Codes',
+    seats: 'Visual Seat Grid',
+    fees: 'Fees, Receipts & Expense Ledger',
+    tests: 'Mock Tests & Live Leaderboard',
+    materials: 'Current Affairs PDFs, Notes & Videos',
+    notices: 'Notices & Live Slide Bar',
+    requests: 'Student Desk Requests',
+    settings: 'Settings, Cloud Bridge & Backup'
+  };
+  titleEl.textContent = titles[currentTab] || 'Admin Portal';
+
+  switch (currentTab) {
+    case 'overview': main.innerHTML = viewOverview(); renderCharts(); break;
+    case 'students': main.innerHTML = viewStudents(); break;
+    case 'seats': main.innerHTML = viewSeats(); break;
+    case 'fees': main.innerHTML = viewFees(); break;
+    case 'tests': main.innerHTML = viewTests(); break;
+    case 'materials': main.innerHTML = viewMaterials(); break;
+    case 'notices': main.innerHTML = viewNotices(); break;
+    case 'requests': main.innerHTML = viewRequests(); break;
+    case 'settings': main.innerHTML = viewSettings(); break;
+  }
+  lucide.createIcons();
+}
+
+// =============================================================================
+// VIEW 1: OVERVIEW DASHBOARD (with Chart.js)
+// =============================================================================
+function viewOverview() {
+  const studs = byExactBranch(state.students);
+  const seats = byExactBranch(state.seats);
+  const rcps = byExactBranch(state.receipts);
+  const exps = byExactBranch(state.expenses);
+  const reqs = byExactBranch(state.deskRequests).filter(r => r.status === 'Pending');
+
+  const today = todayIST();
+  const activeCount = studs.filter(s => getMembershipInfo(s).code === 'active').length;
+  const expiringList = studs.filter(s => getMembershipInfo(s).code === 'expiring');
+  const expiredList = studs.filter(s => getMembershipInfo(s).code === 'expired');
+  const occupiedCount = seats.filter(s => s.status === 'occupied').length;
+  const totalRevenue = rcps.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const todayRevenue = rcps.filter(r => r.date === today).reduce((a, b) => a + Number(b.amount || 0), 0);
+  const totalExpense = exps.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const netProfit = totalRevenue - totalExpense;
+  const occPct = seats.length ? Math.round((occupiedCount / seats.length) * 100) : 0;
+
+  const urgent = [...expiredList, ...expiringList].sort((a, b) => calcRemainingDays(a.membershipExpiry) - calcRemainingDays(b.membershipExpiry)).slice(0, 8);
+
+  return `
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      ${kpiCard('Total Students', studs.length, `${activeCount} active • ${expiredList.length} expired`, 'users', 'indigo')}
+      ${kpiCard('Seat Occupancy', `${occupiedCount}/${seats.length}`, `${occPct}% filled right now`, 'armchair', 'emerald')}
+      ${kpiCard('Total Revenue', fmtINR(totalRevenue), `Today: ${fmtINR(todayRevenue)}`, 'indian-rupee', 'violet')}
+      ${kpiCard('Net Profit', fmtINR(netProfit), `Expenses: ${fmtINR(totalExpense)}`, 'trending-up', netProfit >= 0 ? 'emerald' : 'rose')}
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+      ${quickAction('Add Student', 'user-plus', 'openStudentModal()', 'indigo')}
+      ${quickAction('Record Fee', 'receipt', 'openPaymentModal()', 'emerald')}
+      ${quickAction('Create Test', 'plus-circle', 'openTestModal()', 'violet')}
+      ${quickAction('Upload PDF', 'upload', 'openMaterialModal()', 'sky')}
+      ${quickAction('Post Notice', 'megaphone', 'openNoticeModal()', 'amber')}
+      ${quickAction(`Requests (${reqs.length})`, 'inbox', "switchTab('requests')", 'rose')}
+    </div>
+
+    <div class="grid lg:grid-cols-3 gap-4">
+      <div class="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+        <div class="flex items-center justify-between mb-4">
+          <div>
+            <h3 class="font-bold text-sm">Revenue vs Expenses</h3>
+            <p class="text-xs text-slate-500">By branch breakdown</p>
+          </div>
+          <span class="text-xs font-semibold px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">Chart.js Live</span>
+        </div>
+        <div class="h-64 relative"><canvas id="revenueChart"></canvas></div>
+      </div>
+
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+        <div class="mb-4">
+          <h3 class="font-bold text-sm">Seat Allocation Mix</h3>
+          <p class="text-xs text-slate-500">${seats.length} total desks</p>
+        </div>
+        <div class="h-64 relative"><canvas id="occupancyChart"></canvas></div>
+      </div>
+    </div>
+
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h3 class="font-bold text-sm">Expiring Soon & Overdue Follow-ups</h3>
+          <p class="text-xs text-slate-500">${expiredList.length} expired • ${expiringList.length} expiring within 7 days</p>
+        </div>
+        <button onclick="switchTab('students')" class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">View all →</button>
+      </div>
+      ${urgent.length === 0 ? `<p class="text-xs text-slate-500 py-6 text-center">All members are active with more than 7 days remaining!</p>` : `
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800">
+              <tr><th class="py-2 pr-3">Student</th><th class="py-2 pr-3">Seat</th><th class="py-2 pr-3">Expiry</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">Actions</th></tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+              ${urgent.map(s => {
+                const info = getMembershipInfo(s);
+                return `
+                  <tr>
+                    <td class="py-2.5 pr-3">
+                      <p class="font-semibold">${esc(s.name)}</p>
+                      <p class="text-[11px] text-slate-500">${esc(branchName(s.branchId))} • ${esc(s.mobile)}</p>
+                    </td>
+                    <td class="py-2.5 pr-3 font-mono font-bold">${esc(s.seatNumber || '—')}</td>
+                    <td class="py-2.5 pr-3">${fmtDate(s.membershipExpiry)}</td>
+                    <td class="py-2.5 pr-3"><span class="px-2 py-0.5 rounded-full font-semibold ${info.badge}">${esc(info.label)}</span></td>
+                    <td class="py-2.5 text-right whitespace-nowrap space-x-1">
+                      <button onclick="sendWhatsAppReminder('${esc(s.id)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Remind</button>
+                      <button onclick="openPaymentModal('${esc(s.id)}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">Renew</button>
+                    </td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+function kpiCard(label, value, sub, icon, color) {
+  const colors = {
+    indigo: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400',
+    emerald: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
+    violet: 'bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400',
+    rose: 'bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400'
+  };
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-start justify-between gap-2">
+      <div class="min-w-0">
+        <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">${esc(label)}</p>
+        <p class="text-xl sm:text-2xl font-extrabold mt-1 truncate">${esc(value)}</p>
+        <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">${esc(sub)}</p>
+      </div>
+      <div class="p-2.5 rounded-xl shrink-0 ${colors[color] || colors.indigo}"><i data-lucide="${icon}" class="w-5 h-5"></i></div>
+    </div>
+  `;
+}
+
+function quickAction(label, icon, onclick, color) {
+  const map = {
+    indigo: 'hover:border-indigo-400 text-indigo-600 dark:text-indigo-400',
+    emerald: 'hover:border-emerald-400 text-emerald-600 dark:text-emerald-400',
+    violet: 'hover:border-violet-400 text-violet-600 dark:text-violet-400',
+    sky: 'hover:border-sky-400 text-sky-600 dark:text-sky-400',
+    amber: 'hover:border-amber-400 text-amber-600 dark:text-amber-400',
+    rose: 'hover:border-rose-400 text-rose-600 dark:text-rose-400'
+  };
+  return `
+    <button onclick="${onclick}" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 ${map[color]} rounded-xl px-3 py-2.5 flex items-center gap-2 text-xs font-bold transition shadow-sm">
+      <i data-lucide="${icon}" class="w-4 h-4 shrink-0"></i>
+      <span class="truncate text-slate-800 dark:text-slate-100">${esc(label)}</span>
+    </button>
+  `;
+}
+
+function renderCharts() {
+  if (typeof Chart === 'undefined') return;
+  const isDark = document.documentElement.classList.contains('dark');
+  const txt = isDark ? '#cbd5e1' : '#475569';
+  const grid = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(148,163,184,0.25)';
+
+  const targetBranches = selectedBranchId === 'ALL' ? state.branches : state.branches.filter(b => b.id === selectedBranchId);
+  const revCtx = document.getElementById('revenueChart');
+  if (revCtx) {
+    chartRevenue = new Chart(revCtx, {
+      type: 'bar',
+      data: {
+        labels: targetBranches.map(b => b.name),
+        datasets: [
+          { label: 'Revenue (₹)', data: targetBranches.map(b => state.receipts.filter(r => r.branchId === b.id).reduce((s, r) => s + Number(r.amount || 0), 0)), backgroundColor: '#4F46E5', borderRadius: 8 },
+          { label: 'Expenses (₹)', data: targetBranches.map(b => state.expenses.filter(x => x.branchId === b.id).reduce((s, x) => s + Number(x.amount || 0), 0)), backgroundColor: '#F43F5E', borderRadius: 8 }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: txt, font: { size: 11, weight: '600' } } } },
+        scales: {
+          x: { ticks: { color: txt }, grid: { display: false } },
+          y: { ticks: { color: txt }, grid: { color: grid }, beginAtZero: true }
+        }
+      }
+    });
+  }
+
+  const occCtx = document.getElementById('occupancyChart');
+  if (occCtx) {
+    const seats = byExactBranch(state.seats);
+    const occ = seats.filter(s => s.status === 'occupied').length;
+    const res = seats.filter(s => s.status === 'reserved').length;
+    const avl = seats.filter(s => s.status === 'available').length;
+    chartOccupancy = new Chart(occCtx, {
+      type: 'doughnut',
+      data: {
+        labels: ['Occupied', 'Reserved', 'Available'],
+        datasets: [{ data: [occ, res, avl], backgroundColor: ['#4F46E5', '#F59E0B', '#10B981'], borderWidth: 0 }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, cutout: '66%',
+        plugins: { legend: { position: 'bottom', labels: { color: txt, font: { size: 11, weight: '600' } } } }
+      }
+    });
+  }
+}
+
+// =============================================================================
+// VIEW 2: STUDENTS & ACCESS CODES (with 1-Click Random Code & WhatsApp Share)
+// =============================================================================
+function viewStudents() {
+  const q = studentSearch.trim().toLowerCase();
+  let list = byExactBranch(state.students).filter(s => {
+    const info = getMembershipInfo(s);
+    if (studentStatusFilter !== 'all' && info.code !== studentStatusFilter) return false;
+    if (!q) return true;
+    return [s.name, s.mobile, s.seatNumber, s.id, s.targetExam, s.accessCode].some(v => String(v || '').toLowerCase().includes(q));
+  });
+
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
+      <div class="flex flex-col sm:flex-row gap-2 flex-1">
+        <div class="relative flex-1 max-w-sm">
+          <i data-lucide="search" class="w-4 h-4 absolute left-3 top-2.5 text-slate-400"></i>
+          <input value="${esc(studentSearch)}" oninput="studentSearch=this.value;renderStudentsTableOnly()" placeholder="Search name, mobile, seat, code..." class="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+        <select onchange="studentStatusFilter=this.value;render()" class="text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2">
+          <option value="all" ${studentStatusFilter==='all'?'selected':''}>All Statuses</option>
+          <option value="active" ${studentStatusFilter==='active'?'selected':''}>Active</option>
+          <option value="expiring" ${studentStatusFilter==='expiring'?'selected':''}>Expiring (≤7d)</option>
+          <option value="expired" ${studentStatusFilter==='expired'?'selected':''}>Expired</option>
+          <option value="disabled" ${studentStatusFilter==='disabled'?'selected':''}>Disabled</option>
+        </select>
+      </div>
+      <div class="flex gap-2">
+        <button onclick="openStudentModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">
+          <i data-lucide="user-plus" class="w-4 h-4"></i> New Student
+        </button>
+      </div>
+    </div>
+
+    <div id="studentsTableWrap" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+      ${renderStudentsTableHTML(list)}
+    </div>
+  `;
+}
+
+function renderStudentsTableOnly() {
+  const q = studentSearch.trim().toLowerCase();
+  const list = byExactBranch(state.students).filter(s => {
+    const info = getMembershipInfo(s);
+    if (studentStatusFilter !== 'all' && info.code !== studentStatusFilter) return false;
+    if (!q) return true;
+    return [s.name, s.mobile, s.seatNumber, s.id, s.targetExam, s.accessCode].some(v => String(v || '').toLowerCase().includes(q));
+  });
+  const wrap = document.getElementById('studentsTableWrap');
+  if (wrap) { wrap.innerHTML = renderStudentsTableHTML(list); lucide.createIcons(); }
+}
+
+function renderStudentsTableHTML(list) {
+  if (!list.length) return `<p class="p-10 text-center text-xs text-slate-500">No students match this filter.</p>`;
+  return `
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 dark:bg-slate-800/60 text-[11px] uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+          <tr>
+            <th class="px-4 py-3">Student</th>
+            <th class="px-4 py-3">Mobile / Access Code</th>
+            <th class="px-4 py-3">Branch & Seat</th>
+            <th class="px-4 py-3">Membership</th>
+            <th class="px-4 py-3 text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+          ${list.map(s => {
+            const info = getMembershipInfo(s);
+            return `
+              <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <td class="px-4 py-3">
+                  <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white font-bold flex items-center justify-center shrink-0">${esc((s.name||'?')[0].toUpperCase())}</div>
+                    <div>
+                      <p class="font-bold flex items-center gap-1.5">${esc(s.name)} ${s.isVip ? '<span class="px-1.5 py-0.5 text-[9px] rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 font-bold">VIP</span>' : ''}</p>
+                      <p class="text-[11px] text-slate-500">${esc(s.id)} • ${esc(s.targetExam || 'General')}</p>
+                    </div>
+                  </div>
+                </td>
+                <td class="px-4 py-3">
+                  <p class="font-mono font-semibold">${esc(normalizeMobile(s.mobile))}</p>
+                  <div class="flex items-center gap-1.5 mt-1">
+                    <span class="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold tracking-wider">PIN: ${esc(s.accessCode || '—')}</span>
+                    <button onclick="regenerateStudentCode('${esc(s.id)}')" title="Generate New Random Code" class="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500"><i data-lucide="refresh-cw" class="w-3 h-3"></i></button>
+                  </div>
+                </td>
+                <td class="px-4 py-3">
+                  <p class="font-semibold">${esc(branchName(s.branchId))}</p>
+                  <p class="text-[11px] text-slate-500">Seat <span class="font-mono font-bold text-slate-700 dark:text-slate-300">${esc(s.seatNumber || 'None')}</span> • ${esc(s.planType || 'Full Day')}</p>
+                </td>
+                <td class="px-4 py-3">
+                  <span class="px-2 py-0.5 rounded-full font-semibold ${info.badge}">${esc(info.label)}</span>
+                  <p class="text-[11px] text-slate-500 mt-1">Exp: ${fmtDate(s.membershipExpiry)} ${s.dueAmount > 0 ? `• <span class="text-rose-600 font-semibold">Due ${fmtINR(s.dueAmount)}</span>` : ''}</p>
+                </td>
+                <td class="px-4 py-3 text-right whitespace-nowrap">
+                  <div class="inline-flex items-center gap-1">
+                    <button onclick="shareStudentAccessWhatsApp('${esc(s.id)}')" title="Share Student App & Access Code (WhatsApp)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1">
+                      <i data-lucide="message-circle" class="w-3.5 h-3.5"></i><span class="hidden xl:inline">Share Code</span>
+                    </button>
+                    <button onclick="openPaymentModal('${esc(s.id)}')" title="Record Fee / Renew" class="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100"><i data-lucide="indian-rupee" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="openStudentModal('${esc(s.id)}')" title="Edit Student" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="deleteStudent('${esc(s.id)}')" title="Delete Student" class="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-600"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                  </div>
+                </td>
+              </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function regenerateStudentCode(studentId) {
+  const s = state.students.find(x => x.id === studentId);
+  if (!s) return;
+  s.accessCode = generateAccessCode(6);
+  s.pinUpdatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushStudent(s);
+  render();
+  showToast(`New Access Code for ${s.name}: ${s.accessCode}`);
+}
+
+function shareStudentAccessWhatsApp(studentId) {
+  const s = state.students.find(x => x.id === studentId);
+  if (!s) return;
+  const mobile = normalizeMobile(s.mobile);
+  if (mobile.length !== 10) return showToast('Student needs a valid 10-digit mobile number.', 'error');
+  if (!s.accessCode) { s.accessCode = generateAccessCode(6); saveLocalState(); CloudBridge.pushStudent(s); }
+  const appUrl = state.settings.studentAppUrl || window.location.href.replace(/admin\.html.*$/i, 'student.html');
+  const msg =
+    `📚 *${state.settings.libraryName} — Student App Access*\n\n` +
+    `Hello *${s.name}*,\n` +
+    `Branch: *${branchName(s.branchId)}*\n` +
+    `Seat: *${s.seatNumber || 'Not Allotted'}*\n\n` +
+    `🔗 *Student App Link:*\n${appUrl}\n\n` +
+    `📱 *Registered Mobile:* ${mobile}\n` +
+    `🔐 *Access Code (PIN):* ${s.accessCode}\n\n` +
+    `Open the link, enter your Mobile Number & Access Code to view Notices, Mock Tests, Current Affairs PDFs, Digital ID & Seat Map. No Google Sign-in required!`;
+  window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(msg)}`, '_blank');
+}
+
+function sendWhatsAppReminder(studentId) {
+  const s = state.students.find(x => x.id === studentId);
+  if (!s) return;
+  const mobile = normalizeMobile(s.mobile);
+  if (mobile.length !== 10) return showToast('Invalid 10-digit mobile number.', 'error');
+  const info = getMembershipInfo(s);
+  const msg =
+    `⏰ *Fee Renewal Reminder — ${state.settings.libraryName}*\n\n` +
+    `Hello *${s.name}*,\n` +
+    `Your membership for *${branchName(s.branchId)}* (Seat ${s.seatNumber || '—'}) ` +
+    `${info.days < 0 ? `expired on *${fmtDate(s.membershipExpiry)}*` : `is expiring on *${fmtDate(s.membershipExpiry)}* (${info.label})`}.\n` +
+    `${s.dueAmount > 0 ? `Pending Due: *${fmtINR(s.dueAmount)}*\n` : ''}` +
+    `Monthly Fee: *${fmtINR(s.monthlyFee || state.settings.defaultMonthlyFee)}*\n\n` +
+    `Please renew to keep uninterrupted access to your Seat, Mock Tests, Current Affairs PDFs & Wi-Fi.`;
+  window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(msg)}`, '_blank');
+}
+
+function deleteStudent(studentId) {
+  const s = state.students.find(x => x.id === studentId);
+  if (!s || !confirm(`Delete ${s.name}? This will also free their seat.`)) return;
+  if (s.seatNumber) {
+    const seat = state.seats.find(x => x.id === s.seatNumber);
+    if (seat) { seat.status = 'available'; seat.studentId = null; CloudBridge.pushSeat(seat); }
+  }
+  state.students = state.students.filter(x => x.id !== studentId);
+  saveLocalState();
+  CloudBridge.deleteDoc('students', normalizeMobile(s.mobile));
+  render();
+  showToast(`Deleted ${s.name}.`);
+}
+
+// =============================================================================
+// VIEW 3: SEAT GRID
+// =============================================================================
+function viewSeats() {
+  const targetBranches = selectedBranchId === 'ALL' ? state.branches : state.branches.filter(b => b.id === selectedBranchId);
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+      <div class="flex flex-wrap items-center gap-4 text-xs font-semibold">
+        <span class="flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-emerald-500"></span>Available</span>
+        <span class="flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-indigo-600"></span>Occupied</span>
+        <span class="flex items-center gap-1.5"><span class="w-3.5 h-3.5 rounded bg-amber-500"></span>Reserved</span>
+      </div>
+      <p class="text-[11px] text-slate-500">Click any desk to assign, release, or reserve. Only sanitized status syncs to Student App.</p>
+    </div>
+
+    ${targetBranches.map(b => {
+      const seats = state.seats.filter(s => s.branchId === b.id);
+      const occ = seats.filter(s => s.status === 'occupied').length;
+      const avl = seats.filter(s => s.status === 'available').length;
+      return `
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h3 class="font-bold text-sm">${esc(b.name)}</h3>
+              <p class="text-xs text-slate-500">${esc(b.address)} • ${occ} occupied / ${avl} available / ${seats.length} total</p>
+            </div>
+            <button onclick="addSeatToBranch('${esc(b.id)}')" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold">+ Add Seat</button>
+          </div>
+          <div class="grid grid-cols-5 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12 gap-2">
+            ${seats.map(seat => {
+              const stu = seat.studentId ? state.students.find(x => x.id === seat.studentId) : null;
+              const style = seat.status === 'occupied'
+                ? 'bg-indigo-600 text-white border-indigo-700'
+                : seat.status === 'reserved'
+                  ? 'bg-amber-500 text-white border-amber-600'
+                  : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100';
+              return `
+                <button onclick="openSeatModal('${esc(seat.id)}')" title="${esc(seat.id)} — ${stu ? stu.name : seat.status}" class="rounded-xl border p-2 flex flex-col items-center justify-center transition hover:scale-105 ${style}">
+                  <i data-lucide="armchair" class="w-4 h-4"></i>
+                  <span class="text-[11px] font-extrabold mt-0.5">${esc(seat.label)}</span>
+                  <span class="text-[9px] opacity-80 truncate max-w-full">${stu ? esc(stu.name.split(' ')[0]) : esc(seat.shift.slice(0,3))}</span>
+                </button>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }).join('')}
+  `;
+}
+
+function addSeatToBranch(branchId) {
+  const b = state.branches.find(x => x.id === branchId);
+  if (!b) return;
+  const existing = state.seats.filter(s => s.branchId === branchId);
+  const prefix = branchId === 'BR-TALWADA' ? 'T' : branchId === 'BR-KUPDA' ? 'A' : (b.name[0] || 'S').toUpperCase();
+  const num = existing.length + 1;
+  const p = String(num).padStart(2, '0');
+  const id = `${prefix}-${p}`;
+  if (state.seats.some(s => s.id === id)) return showToast('Seat already exists.', 'warning');
+  const seat = { id, label: `${prefix}${p}`, branchId, zone: `${b.name} Reading Hall`, status: 'available', studentId: null, shift: 'Full Day', reservedNote: '' };
+  state.seats.unshift(seat);
+  b.seatCapacity = existing.length + 1;
+  saveLocalState();
+  CloudBridge.pushSeat(seat);
+  CloudBridge.pushBranch(b);
+  render();
+  showToast(`Added seat ${id} to ${b.name}.`);
+}
+
+// =============================================================================
+// VIEW 4: FEES, RECEIPTS, EXPENSES & ENQUIRIES (Admin-Only Finances)
+// =============================================================================
+function viewFees() {
+  const rcps = byExactBranch(state.receipts);
+  const exps = byExactBranch(state.expenses);
+  const enqs = byExactBranch(state.enquiries);
+  const rev = rcps.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const exp = exps.reduce((a, b) => a + Number(b.amount || 0), 0);
+
+  return `
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      ${kpiCard('Fee Collection', fmtINR(rev), `${rcps.length} verified receipts`, 'indian-rupee', 'emerald')}
+      ${kpiCard('Operating Expenses', fmtINR(exp), 'Admin-only private ledger', 'wallet', 'rose')}
+      ${kpiCard('Net Balance', fmtINR(rev - exp), 'Collection minus expenses', 'trending-up', (rev - exp) >= 0 ? 'indigo' : 'rose')}
+    </div>
+
+    <div class="grid lg:grid-cols-2 gap-4">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-bold text-sm">Fee Receipts</h3>
+          <button onclick="openPaymentModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">+ Record Fee</button>
+        </div>
+        <div class="space-y-2 max-h-96 overflow-y-auto no-scrollbar">
+          ${rcps.map(r => `
+            <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="font-bold text-xs truncate">${esc(r.studentName)} <span class="font-mono text-slate-400">(${esc(r.seatNumber || '—')})</span></p>
+                <p class="text-[11px] text-slate-500">${esc(r.id)} • ${fmtDate(r.date)} • ${esc(r.mode)} • ${esc(branchName(r.branchId))}</p>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">${fmtINR(r.amount)}</span>
+                <button onclick="openReceiptPrint('${esc(r.id)}')" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800" title="Print Receipt"><i data-lucide="printer" class="w-4 h-4"></i></button>
+              </div>
+            </div>
+          `).join('') || `<p class="text-xs text-slate-500 py-8 text-center">No receipts yet.</p>`}
+        </div>
+      </div>
+
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h3 class="font-bold text-sm">Expenses Ledger <span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 ml-1">PRIVATE</span></h3>
+            <p class="text-[11px] text-slate-500">Never exposed to Student App</p>
+          </div>
+          <button onclick="openExpenseModal()" class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">+ Add Expense</button>
+        </div>
+        <div class="space-y-2 max-h-96 overflow-y-auto no-scrollbar">
+          ${exps.map(x => `
+            <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="font-bold text-xs truncate">${esc(x.title)}</p>
+                <p class="text-[11px] text-slate-500">${esc(x.category)} • ${fmtDate(x.date)} • ${esc(branchName(x.branchId))}</p>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="font-extrabold text-sm text-rose-600">-${fmtINR(x.amount)}</span>
+                <button onclick="deleteExpense('${esc(x.id)}')" class="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+              </div>
+            </div>
+          `).join('') || `<p class="text-xs text-slate-500 py-8 text-center">No expenses recorded.</p>`}
+        </div>
+      </div>
+    </div>
+
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <h3 class="font-bold text-sm">Admission Enquiries <span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 ml-1">PRIVATE</span></h3>
+          <p class="text-[11px] text-slate-500">Track walk-in & WhatsApp leads</p>
+        </div>
+        <button onclick="openEnquiryModal()" class="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-bold">+ Add Enquiry</button>
+      </div>
+      <div class="grid md:grid-cols-2 gap-2.5">
+        ${enqs.map(q => `
+          <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex justify-between gap-2">
+            <div class="min-w-0">
+              <p class="font-bold text-xs">${esc(q.name)} <span class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] ${q.status==='Hot'?'bg-rose-100 text-rose-700':'bg-amber-100 text-amber-800'}">${esc(q.status)}</span></p>
+              <p class="text-[11px] text-slate-500">${esc(q.mobile)} • ${esc(q.shift)} • ${esc(branchName(q.branchId))}</p>
+              <p class="text-[11px] mt-1">${esc(q.note || '')}</p>
+            </div>
+            <div class="flex flex-col gap-1 shrink-0">
+              <button onclick="convertEnquiry('${esc(q.id)}')" class="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-bold">Enroll</button>
+              <button onclick="deleteEnquiry('${esc(q.id)}')" class="px-2 py-1 rounded-lg hover:bg-rose-50 text-rose-500 text-[10px] font-bold">Delete</button>
+            </div>
+          </div>
+        `).join('') || `<p class="text-xs text-slate-500 col-span-2 py-6 text-center">No enquiries yet.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+function deleteExpense(id) {
+  state.expenses = state.expenses.filter(x => x.id !== id);
+  saveLocalState();
+  CloudBridge.deleteDoc('admin_expenses', id);
+  render();
+  showToast('Expense removed.');
+}
+
+function deleteEnquiry(id) {
+  state.enquiries = state.enquiries.filter(x => x.id !== id);
+  saveLocalState();
+  CloudBridge.deleteDoc('admin_enquiries', id);
+  render();
+}
+
+function convertEnquiry(id) {
+  const q = state.enquiries.find(x => x.id === id);
+  if (!q) return;
+  openStudentModal(null, { name: q.name, mobile: q.mobile, branchId: q.branchId, planType: q.shift });
+}
+
+// =============================================================================
+// VIEW 5: MOCK TESTS (Manual + Bulk JSON) & LIVE RANK LEADERBOARD
+// =============================================================================
+function viewTests() {
+  const tests = byBranch(state.tests);
+  const attempts = state.testAttempts.filter(a => {
+    if (selectedBranchId !== 'ALL' && a.branchId !== selectedBranchId) return false;
+    if (leaderboardTestFilter !== 'ALL' && a.testId !== leaderboardTestFilter) return false;
+    return true;
+  }).sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds || 99999) - (b.timeTakenSeconds || 99999)));
+
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 class="font-bold text-sm">Published & Draft Mock Tests (${tests.length})</h3>
+        <p class="text-xs text-slate-500">Supports Manual MCQ Editor & Bulk JSON Import (4 or 5 options)</p>
+      </div>
+      <div class="flex gap-2">
+        <button onclick="openBulkJsonModal()" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5">
+          <i data-lucide="file-json" class="w-4 h-4"></i> Bulk JSON Builder
+        </button>
+        <button onclick="openTestModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          <i data-lucide="plus" class="w-4 h-4"></i> Create Mock Test
+        </button>
+      </div>
+    </div>
+
+    <div class="grid md:grid-cols-2 gap-4">
+      ${tests.map(t => {
+        const cnt = state.testAttempts.filter(a => a.testId === t.id).length;
+        return `
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap gap-1.5 mb-1">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${t.published !== false ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-200 text-slate-600'}">${t.published !== false ? 'LIVE' : 'DRAFT'}</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(branchName(t.branchId))}</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">${esc(t.mode === 'fixed' ? 'Fixed-Time' : 'Anytime')}</span>
+                </div>
+                <h4 class="font-bold text-sm leading-snug">${esc(t.title)}</h4>
+                <p class="text-[11px] text-slate-500 mt-0.5">${esc(t.subject || '')} • ${(t.questions || []).length} Qs • ${t.durationMinutes} min • +${t.marksPerQuestion}/-${t.negativeMarking}</p>
+              </div>
+              <span class="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0">${cnt} tries</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button onclick="openTestModal('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold hover:bg-slate-200">Edit</button>
+              <button onclick="toggleTestPublish('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold">${t.published !== false ? 'Unpublish' : 'Publish'}</button>
+              <button onclick="exportTestJson('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold">Export JSON</button>
+              <button onclick="deleteTest('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold ml-auto">Delete</button>
+            </div>
+          </div>`;
+      }).join('') || `<p class="text-xs text-slate-500 col-span-2 py-8 text-center">No mock tests yet.</p>`}
+    </div>
+
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h3 class="font-bold text-sm">Live Rank-Wise Leaderboard</h3>
+          <p class="text-[11px] text-slate-500">Auto-updates in real time when students submit from Student App</p>
+        </div>
+        <select onchange="leaderboardTestFilter=this.value;render()" class="text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5">
+          <option value="ALL">All Tests</option>
+          ${state.tests.map(t => `<option value="${esc(t.id)}" ${leaderboardTestFilter===t.id?'selected':''}>${esc(t.title)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800">
+            <tr><th class="py-2 pr-3">Rank</th><th class="py-2 pr-3">Student</th><th class="py-2 pr-3">Test</th><th class="py-2 pr-3">Score</th><th class="py-2 pr-3">Accuracy</th><th class="py-2">Time</th></tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+            ${attempts.map((a, idx) => `
+              <tr>
+                <td class="py-2.5 pr-3 font-extrabold ${idx===0?'text-amber-500':idx===1?'text-slate-400':idx===2?'text-amber-700':''}">#${idx + 1}</td>
+                <td class="py-2.5 pr-3"><p class="font-bold">${esc(a.studentName)}</p><p class="text-[11px] text-slate-500">${esc(branchName(a.branchId))}</p></td>
+                <td class="py-2.5 pr-3 truncate max-w-[200px]">${esc(a.testTitle)}</td>
+                <td class="py-2.5 pr-3 font-extrabold text-indigo-600 dark:text-indigo-400">${a.totalMarks}/${a.maxMarks}</td>
+                <td class="py-2.5 pr-3">${Number(a.accuracy || 0).toFixed(0)}%</td>
+                <td class="py-2.5 font-mono">${Math.floor((a.timeTakenSeconds||0)/60)}m ${(a.timeTakenSeconds||0)%60}s</td>
+              </tr>
+            `).join('') || `<tr><td colspan="6" class="py-8 text-center text-slate-500">No attempts submitted yet.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function toggleTestPublish(id) {
+  const t = state.tests.find(x => x.id === id);
+  if (!t) return;
+  t.published = t.published === false ? true : false;
+  saveLocalState();
+  CloudBridge.pushDoc('tests', t.id, t);
+  render();
+  showToast(t.published ? 'Test published live!' : 'Test moved to draft.');
+}
+
+function exportTestJson(id) {
+  const t = state.tests.find(x => x.id === id);
+  if (!t) return;
+  const blob = new Blob([JSON.stringify(t, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${t.id}.json`;
+  a.click();
+}
+
+function deleteTest(id) {
+  if (!confirm('Delete this mock test?')) return;
+  state.tests = state.tests.filter(x => x.id !== id);
+  saveLocalState();
+  CloudBridge.deleteDoc('tests', id);
+  render();
+  showToast('Test deleted.');
+}
+
+// =============================================================================
+// VIEW 6: CURRENT AFFAIRS PDFs, STUDY NOTES & EXPLANATION VIDEOS
+// =============================================================================
+function viewMaterials() {
+  const list = byBranch(state.materials).filter(m => materialKindFilter === 'all' || m.kind === materialKindFilter);
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 rounded-xl">
+        ${['all','pdf','note','video'].map(k => `
+          <button onclick="materialKindFilter='${k}';render()" class="px-3 py-1.5 rounded-lg text-xs font-bold capitalize ${materialKindFilter===k?'bg-indigo-600 text-white':'text-slate-600 dark:text-slate-300'}">${k === 'all' ? 'All' : k + 's'}</button>
+        `).join('')}
+      </div>
+      <button onclick="openMaterialModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+        <i data-lucide="upload" class="w-4 h-4"></i> Add PDF / Note / Video
+      </button>
+    </div>
+
+    <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+      ${list.map(m => {
+        const kBadge = m.kind === 'video' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+          : m.kind === 'note' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+          : 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300';
+        return `
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5 mb-2">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${kBadge}">${esc(m.kind || 'pdf')}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(branchName(m.branchId))}</span>
+                ${m.chunked ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Uploaded PDF</span>' : ''}
+              </div>
+              <h4 class="font-bold text-sm leading-snug">${esc(m.title)}</h4>
+              <p class="text-[11px] text-slate-500 mt-1">${esc(m.month || '')} ${esc(m.year || '')} ${m.subject ? '• ' + esc(m.subject) : ''} ${m.size ? '• ' + esc(m.size) : ''}</p>
+              <p class="text-xs text-slate-600 dark:text-slate-300 mt-2 line-clamp-3">${esc(m.description || '')}</p>
+            </div>
+            <div class="flex items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button onclick="previewMaterial('${esc(m.id)}')" class="flex-1 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Preview</button>
+              <button onclick="openMaterialModal('${esc(m.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold">Edit</button>
+              <button onclick="deleteMaterial('${esc(m.id)}')" class="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            </div>
+          </div>`;
+      }).join('') || `<p class="text-xs text-slate-500 col-span-full py-10 text-center">No materials in this category.</p>`}
+    </div>
+  `;
+}
+
+async function deleteMaterial(id) {
+  const m = state.materials.find(x => x.id === id);
+  if (!m || !confirm(`Delete "${m.title}"?`)) return;
+  state.materials = state.materials.filter(x => x.id !== id);
+  saveLocalState();
+  await idbDelete(id);
+  CloudBridge.deleteDoc('materials', id);
+  if (m.chunked) CloudBridge.deleteMaterialChunks(id, m.chunkCount);
+  render();
+  showToast('Material removed.');
+}
+
+async function previewMaterial(id) {
+  const m = state.materials.find(x => x.id === id);
+  if (!m) return;
+  let bodyHTML = '';
+  if (m.url) {
+    const embed = toEmbedUrl(m.url, m.kind);
+    bodyHTML += `<iframe src="${esc(embed)}" class="w-full h-[55vh] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100" allowfullscreen></iframe>`;
+  } else if (m.chunked) {
+    const localData = await idbGet(m.id);
+    if (localData) {
+      bodyHTML += `<iframe src="${localData}" class="w-full h-[55vh] rounded-xl border border-slate-200 dark:border-slate-700"></iframe>`;
+    } else {
+      bodyHTML += `<div class="p-6 text-center text-xs text-slate-500">PDF chunks are synced to Firestore (${m.chunkCount} chunks). Students load them automatically.</div>`;
+    }
+  }
+  if (m.pairedPdfUrl) {
+    bodyHTML += `<div class="mt-3 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 flex items-center justify-between text-xs"><span class="font-semibold">Paired Notes / PDF</span><a href="${esc(m.pairedPdfUrl)}" target="_blank" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold">Open PDF</a></div>`;
+  }
+  if (!m.url && !m.chunked) {
+    bodyHTML = `<div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-2 text-xs">
+      <p class="font-semibold">${esc(m.description || '')}</p>
+      <ul class="list-disc pl-5 space-y-1">${(m.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
+    </div>`;
+  }
+  openModal(m.title, bodyHTML, 'max-w-3xl');
+}
+
+// =============================================================================
+// VIEW 7: NOTICES & SLIDE NOTIFICATIONS
+// =============================================================================
+function viewNotices() {
+  const list = byBranch(state.notices).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return `
+    <div class="flex items-center justify-between">
+      <div>
+        <h3 class="font-bold text-sm">Notices & Live Slide Notification Bar</h3>
+        <p class="text-xs text-slate-500">Push instant branch-scoped alerts directly to Student App phones</p>
+      </div>
+      <button onclick="openNoticeModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">+ Post Notice</button>
+    </div>
+    <div class="space-y-3">
+      ${list.map(n => `
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="flex flex-wrap gap-1.5 mb-1">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(n.type || 'announcement')}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800">${esc(branchName(n.branchId))}</span>
+              ${n.isSlide ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">Slide Bar</span>' : ''}
+            </div>
+            <h4 class="font-bold text-sm">${esc(n.title)}</h4>
+            <p class="text-xs text-slate-600 dark:text-slate-300 mt-1">${esc(n.message)}</p>
+            <p class="text-[10px] text-slate-400 mt-2">${esc(n.date || '')}</p>
+          </div>
+          <button onclick="deleteNotice('${esc(n.id)}')" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+        </div>
+      `).join('') || `<p class="text-xs text-slate-500 text-center py-8">No notices posted.</p>`}
+    </div>
+  `;
+}
+
+function deleteNotice(id) {
+  state.notices = state.notices.filter(x => x.id !== id);
+  saveLocalState();
+  CloudBridge.deleteDoc('notices', id);
+  render();
+  showToast('Notice deleted.');
+}
+
+// =============================================================================
+// VIEW 8: DESK REQUESTS (Live from Student App)
+// =============================================================================
+function viewRequests() {
+  const list = byExactBranch(state.deskRequests).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+      <div class="mb-4">
+        <h3 class="font-bold text-sm">Student Desk & Seat Change Requests</h3>
+        <p class="text-xs text-slate-500">Live two-way inbox synced from Student App</p>
+      </div>
+      <div class="space-y-3">
+        ${list.map(r => {
+          const badge = r.status === 'Resolved' ? 'bg-emerald-100 text-emerald-700' : r.status === 'In Progress' ? 'bg-sky-100 text-sky-700' : 'bg-amber-100 text-amber-800';
+          return `
+            <div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span class="font-bold text-sm">${esc(r.studentName)}</span>
+                  <span class="text-xs text-slate-500 ml-1">• ${esc(branchName(r.branchId))} • Seat ${esc(r.seatNumber || '—')}</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800">${esc(r.type)}</span>
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${badge}">${esc(r.status)}</span>
+                </div>
+              </div>
+              <p class="text-xs text-slate-700 dark:text-slate-300">${esc(r.message)}</p>
+              ${r.adminReply ? `<p class="text-xs p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300"><b>Admin Reply:</b> ${esc(r.adminReply)}</p>` : ''}
+              <div class="flex flex-wrap gap-2 pt-1">
+                <input id="reply-${esc(r.id)}" value="${esc(r.adminReply || '')}" placeholder="Write reply to student..." class="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs" />
+                <button onclick="updateDeskRequest('${esc(r.id)}','In Progress')" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-bold">In Progress</button>
+                <button onclick="updateDeskRequest('${esc(r.id)}','Resolved')" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">Resolve</button>
+              </div>
+            </div>`;
+        }).join('') || `<p class="text-xs text-slate-500 text-center py-8">No desk requests yet.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+function updateDeskRequest(id, status) {
+  const r = state.deskRequests.find(x => x.id === id);
+  if (!r) return;
+  const input = document.getElementById('reply-' + id);
+  r.status = status;
+  r.adminReply = input ? input.value.trim() : r.adminReply;
+  r.updatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushDoc('desk_requests', r.id, r);
+  updatePendingBadge();
+  render();
+  showToast(`Request marked ${status}.`);
+}
+
+// =============================================================================
+// VIEW 9: SETTINGS, CLOUD CONNECTION & BACKUP
+// =============================================================================
+function viewSettings() {
+  return `
+    <div class="grid lg:grid-cols-2 gap-4">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="font-bold text-sm">Cloud Sync Bridge (Firestore)</h3>
+            <p class="text-xs text-slate-500">Links directly to student.html with zero Google Sync for students</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-xs font-bold ${CloudBridge.connected ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">${CloudBridge.connected ? 'Configured' : 'Local Mode'}</span>
+        </div>
+        <div class="text-xs space-y-1 p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+          <p><b>Project ID:</b> ${esc(FIREBASE_CONFIG.projectId || 'Not pasted yet (edit FIREBASE_CONFIG at top of file)')}</p>
+          <p><b>Admin Auth:</b> ${CloudBridge.user ? esc(CloudBridge.user.email) + ' ✓' : 'Not signed in'}</p>
+          <p><b>Last Cloud Sync:</b> ${esc(state.settings.lastSyncAt || 'Never')}</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="openCloudModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Open Cloud Connection Box</button>
+          <button onclick="CloudBridge.pushAllLocalData()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Push All Local Data</button>
+          <button onclick="CloudBridge.pullAllFromCloud()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Pull Latest</button>
+        </div>
+      </div>
+
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+        <h3 class="font-bold text-sm">Library & Student App Settings</h3>
+        <div class="space-y-2.5 text-xs">
+          <div>
+            <label class="font-semibold text-slate-500">Library Name</label>
+            <input id="setLibName" value="${esc(state.settings.libraryName)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="font-semibold text-slate-500">Admin WhatsApp Phone</label>
+              <input id="setAdminPhone" value="${esc(state.settings.adminPhone)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+            </div>
+            <div>
+              <label class="font-semibold text-slate-500">Default Monthly Fee (₹)</label>
+              <input id="setFee" type="number" value="${esc(state.settings.defaultMonthlyFee)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+            </div>
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Student App Link (included in WhatsApp shares)</label>
+            <div class="flex gap-2 mt-1">
+              <input id="setStudentUrl" value="${esc(state.settings.studentAppUrl)}" placeholder="https://hemantsinghpatel2-a11y.github.io/super-study-library/student.html" class="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+              <button onclick="openStudentApp()" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold shrink-0">Test Link</button>
+            </div>
+          </div>
+          <button onclick="saveSettingsForm()" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Save Settings</button>
+        </div>
+      </div>
+
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 lg:col-span-2">
+        <h3 class="font-bold text-sm">Branches, Wi-Fi Passwords & Backup Tools</h3>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="openBranchModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="building-2" class="w-4 h-4"></i> Manage Branches & Wi-Fi</button>
+          <button onclick="exportFullBackup()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Export JSON Backup</button>
+          <label class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+            <i data-lucide="upload" class="w-4 h-4"></i> Import JSON Backup
+            <input type="file" accept=".json" onchange="importFullBackup(event)" class="hidden" />
+          </label>
+          <button onclick="resetDemoData()" class="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-bold ml-auto">Reset Demo Data</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function saveSettingsForm() {
+  state.settings.libraryName = document.getElementById('setLibName').value.trim() || 'Super Study Library';
+  state.settings.adminPhone = normalizeMobile(document.getElementById('setAdminPhone').value) || state.settings.adminPhone;
+  state.settings.defaultMonthlyFee = Number(document.getElementById('setFee').value) || 700;
+  state.settings.studentAppUrl = document.getElementById('setStudentUrl').value.trim();
+  saveLocalState();
+  CloudBridge.pushDoc('admin_settings', 'main', state.settings);
+  render();
+  showToast('Settings saved & synced.');
+}
+
+function openStudentApp() {
+  const url = state.settings.studentAppUrl || 'student.html';
+  window.open(url, '_blank');
+}
+
+function exportFullBackup() {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `super-study-library-backup-${todayIST()}.json`;
+  a.click();
+  showToast('Backup JSON downloaded.');
+}
+
+function importFullBackup(ev) {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(reader.result);
+      if (!parsed.students || !parsed.branches) throw new Error('Invalid backup structure');
+      state = { ...buildDefaultState(), ...parsed };
+      saveLocalState();
+      render();
+      showToast('Backup restored! Click "Push All Local Data" to sync to Firestore.');
+    } catch (e) { showToast('Invalid JSON backup: ' + e.message, 'error'); }
+  };
+  reader.readAsText(file);
+}
+
+function resetDemoData() {
+  if (!confirm('Reset local data to default sample records?')) return;
+  localStorage.removeItem(STORAGE_KEY);
+  state = buildDefaultState();
+  saveLocalState();
+  render();
+  showToast('Demo data restored.');
+}
+
+// =============================================================================
+// MODAL ENGINE
+// =============================================================================
+function openModal(title, bodyHTML, sizeClass = 'max-w-lg') {
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print" onclick="if(event.target===this)closeModal()">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full ${sizeClass} max-h-[90vh] flex flex-col animate-in">
+        <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h3 class="font-bold text-sm truncate pr-2">${esc(title)}</h3>
+          <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <div class="p-5 overflow-y-auto flex-1">${bodyHTML}</div>
+      </div>
+    </div>`;
+  lucide.createIcons();
+}
+
+function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
+
+// Cloud Connection & Admin Auth Modal
+function openCloudModal() {
+  const configured = CloudBridge.isConfigured();
+  openModal('Cloud Connection & Real-Time Bridge', `
+    <div id="cloudModalContent" class="space-y-4 text-xs">
+      <div class="p-3.5 rounded-xl border ${configured ? 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800' : 'bg-amber-50 border-amber-200 dark:bg-amber-950/30 dark:border-amber-800'}">
+        <p class="font-bold text-sm">${configured ? 'Firebase Configured ✓' : 'Running in Local Mode'}</p>
+        <p class="mt-1 opacity-85">${configured ? `Connected to project <b>${esc(FIREBASE_CONFIG.projectId)}</b>. Changes push silently in real time to <code>student.html</code>.` : 'Paste your 6-line <code>FIREBASE_CONFIG</code> at the top of both <code>admin.html</code> and <code>student.html</code> to sync across mobile phones. Same-browser local tabs already sync live!'}</p>
+        <p class="mt-1 opacity-75">Last sync: ${esc(state.settings.lastSyncAt || 'Not synced yet')}</p>
+      </div>
+
+      ${configured ? `
+        <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+          <p class="font-bold">Admin Security Login (Optional / Recommended for Rules)</p>
+          ${CloudBridge.user ? `
+            <div class="flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 rounded-lg">
+              <span>Signed in as <b>${esc(CloudBridge.user.email)}</b></span>
+              <button onclick="CloudBridge.auth.signOut().then(()=>openCloudModal())" class="text-rose-600 font-bold">Sign Out</button>
+            </div>
+          ` : `
+            <input id="fbEmail" type="email" placeholder="Admin Email" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+            <input id="fbPass" type="password" placeholder="Admin Password" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+            <button onclick="adminFirebaseSignIn()" class="w-full py-2 rounded-xl bg-indigo-600 text-white font-bold">Sign In to Firebase</button>
+          `}
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="CloudBridge.pushAllLocalData()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Push All Local Data (1-Time)</button>
+          <button onclick="CloudBridge.pullAllFromCloud()" class="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Pull Latest</button>
+        </div>
+      ` : ''}
+
+      <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-2">
+        <p class="font-bold">Student App Direct Link</p>
+        <p class="font-mono text-[11px] break-all">${esc(state.settings.studentAppUrl || 'student.html')}</p>
+        <button onclick="openStudentApp()" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold">Open & Test student.html</button>
+      </div>
+    </div>
+  `);
+}
+
+async function adminFirebaseSignIn() {
+  const email = document.getElementById('fbEmail').value.trim();
+  const pass = document.getElementById('fbPass').value;
+  if (!email || !pass) return showToast('Enter admin email and password.', 'warning');
+  try {
+    await CloudBridge.auth.signInWithEmailAndPassword(email, pass);
+    showToast('Signed in to Firebase Admin ✓');
+    openCloudModal();
+  } catch (e) {
+    showToast('Sign-in failed: ' + e.message, 'error');
+  }
+}
+
+// Student Add / Edit Modal
+function openStudentModal(studentId = null, prefill = {}) {
+  const existing = studentId ? state.students.find(x => x.id === studentId) : null;
+  const s = existing || {
+    id: '', name: prefill.name || '', mobile: prefill.mobile || '',
+    accessCode: generateAccessCode(6),
+    branchId: prefill.branchId || (selectedBranchId !== 'ALL' ? selectedBranchId : state.branches[0].id),
+    seatNumber: '', planType: prefill.planType || 'Full Day', lockerNo: '',
+    monthlyFee: state.settings.defaultMonthlyFee || 700, paidAmount: state.settings.defaultMonthlyFee || 700, dueAmount: 0,
+    membershipStart: todayIST(), membershipExpiry: addMonths(todayIST(), 1),
+    targetExam: '', email: '', address: '', gender: 'Male', isVip: false, isActiveAccount: true
+  };
+  const availSeats = state.seats.filter(x => x.status === 'available' || x.id === s.seatNumber);
+
+  openModal(existing ? `Edit Student — ${s.name}` : 'Add New Student', `
+    <form onsubmit="saveStudentForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
+      <div class="grid sm:grid-cols-2 gap-2.5">
+        <div>
+          <label class="font-semibold text-slate-500">Full Name *</label>
+          <input id="sfName" required value="${esc(s.name)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">10-Digit Mobile *</label>
+          <input id="sfMobile" required value="${esc(s.mobile)}" placeholder="9876543210" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
+        </div>
+      </div>
+
+      <div class="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60">
+        <label class="font-bold text-indigo-700 dark:text-indigo-300">Student Access Code (4–6 Digit PIN) *</label>
+        <div class="flex gap-2 mt-1">
+          <input id="sfCode" required minlength="4" maxlength="8" value="${esc(s.accessCode)}" class="flex-1 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-900 font-mono font-bold tracking-widest text-sm" />
+          <button type="button" onclick="document.getElementById('sfCode').value=generateAccessCode(6)" class="px-3 py-2 rounded-xl bg-indigo-600 text-white font-bold shrink-0">Generate Code</button>
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-3 gap-2.5">
+        <div>
+          <label class="font-semibold text-slate-500">Branch *</label>
+          <select id="sfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            ${state.branches.map(b => `<option value="${esc(b.id)}" ${s.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Allotted Seat</label>
+          <select id="sfSeat" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="">No Seat</option>
+            ${availSeats.map(st => `<option value="${esc(st.id)}" ${s.seatNumber===st.id?'selected':''}>${esc(st.id)} (${esc(branchName(st.branchId))})</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Shift / Plan</label>
+          <select id="sfPlan" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            ${['Full Day','Morning','Afternoon','Evening'].map(p => `<option ${s.planType===p?'selected':''}>${p}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-3 gap-2.5">
+        <div>
+          <label class="font-semibold text-slate-500">Monthly Fee (₹)</label>
+          <input id="sfFee" type="number" value="${esc(s.monthlyFee)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Paid (₹)</label>
+          <input id="sfPaid" type="number" value="${esc(s.paidAmount)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Target Exam</label>
+          <input id="sfExam" value="${esc(s.targetExam)}" placeholder="UPSC / SSC / RPSC" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-2.5">
+        <div>
+          <label class="font-semibold text-slate-500">Membership Start</label>
+          <input id="sfStart" type="date" value="${esc(s.membershipStart)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Membership Expiry</label>
+          <input id="sfExpiry" type="date" value="${esc(s.membershipExpiry)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-4 pt-1">
+        <label class="flex items-center gap-2 font-semibold"><input id="sfActive" type="checkbox" ${s.isActiveAccount!==false?'checked':''} /> Account Active</label>
+        <label class="flex items-center gap-2 font-semibold"><input id="sfVip" type="checkbox" ${s.isVip?'checked':''} /> VIP Member</label>
+      </div>
+
+      <div class="flex gap-2 pt-2">
+        <button type="submit" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">${existing ? 'Save Changes' : 'Create Student & Sync'}</button>
+        <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Cancel</button>
+      </div>
+    </form>
+  `, 'max-w-xl');
+}
+
+function saveStudentForm(ev, existingId) {
+  ev.preventDefault();
+  const mobile = normalizeMobile(document.getElementById('sfMobile').value);
+  if (mobile.length !== 10) return showToast('Enter a valid 10-digit mobile number.', 'error');
+  const dup = state.students.find(x => normalizeMobile(x.mobile) === mobile && x.id !== existingId);
+  if (dup) return showToast(`Mobile ${mobile} is already registered to ${dup.name}.`, 'error');
+
+  const fee = Number(document.getElementById('sfFee').value) || 0;
+  const paid = Number(document.getElementById('sfPaid').value) || 0;
+  const due = Math.max(0, fee - paid);
+  const newSeatId = document.getElementById('sfSeat').value;
+  const existing = existingId ? state.students.find(x => x.id === existingId) : null;
+  const oldMobile = existing ? normalizeMobile(existing.mobile) : null;
+  const oldSeatId = existing ? existing.seatNumber : '';
+
+  const rec = {
+    ...(existing || { id: `LIB-${new Date().getFullYear()}-${String(Math.floor(100 + Math.random()*900))}`, registrationDate: todayIST() }),
+    name: document.getElementById('sfName').value.trim(),
+    mobile,
+    accessCode: document.getElementById('sfCode').value.trim() || generateAccessCode(6),
+    branchId: document.getElementById('sfBranch').value,
+    seatNumber: newSeatId,
+    planType: document.getElementById('sfPlan').value,
+    monthlyFee: fee,
+    paidAmount: paid,
+    dueAmount: due,
+    membershipStart: document.getElementById('sfStart').value,
+    membershipExpiry: document.getElementById('sfExpiry').value,
+    paymentStatus: due > 0 ? 'Pending' : 'Paid',
+    targetExam: document.getElementById('sfExam').value.trim(),
+    isActiveAccount: document.getElementById('sfActive').checked,
+    isVip: document.getElementById('sfVip').checked,
+    pinUpdatedAt: Date.now()
+  };
+
+  if (oldSeatId && oldSeatId !== newSeatId) {
+    const oldSeat = state.seats.find(x => x.id === oldSeatId);
+    if (oldSeat) { oldSeat.status = 'available'; oldSeat.studentId = null; CloudBridge.pushSeat(oldSeat); }
+  }
+  if (newSeatId) {
+    const newSeat = state.seats.find(x => x.id === newSeatId);
+    if (newSeat) { newSeat.status = 'occupied'; newSeat.studentId = rec.id; newSeat.shift = rec.planType; CloudBridge.pushSeat(newSeat); }
+  }
+
+  if (existing) {
+    const idx = state.students.findIndex(x => x.id === existingId);
+    state.students[idx] = rec;
+  } else {
+    state.students.unshift(rec);
+  }
+
+  saveLocalState();
+  CloudBridge.pushStudent(rec, oldMobile);
+  closeModal();
+  render();
+  showToast(existing ? `Updated ${rec.name} ✓` : `Added ${rec.name} (PIN: ${rec.accessCode}) ✓`);
+}
+
+// Seat Modal
+function openSeatModal(seatId) {
+  const seat = state.seats.find(x => x.id === seatId);
+  if (!seat) return;
+  const occ = seat.studentId ? state.students.find(x => x.id === seat.studentId) : null;
+  const candidates = state.students.filter(s => s.branchId === seat.branchId && (!s.seatNumber || s.id === seat.studentId));
+  openModal(`Manage Seat ${seat.id} — ${branchName(seat.branchId)}`, `
+    <div class="space-y-3 text-xs">
+      <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <p><b>Status:</b> <span class="uppercase font-bold">${esc(seat.status)}</span></p>
+        <p><b>Assigned To:</b> ${occ ? esc(occ.name + ' (' + occ.mobile + ')') : 'None'}</p>
+        <p><b>Shift:</b> ${esc(seat.shift)}</p>
+      </div>
+      <div>
+        <label class="font-semibold text-slate-500">Assign Student (${esc(branchName(seat.branchId))})</label>
+        <select id="smStudent" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option value="">-- Release Seat / None --</option>
+          ${candidates.map(s => `<option value="${esc(s.id)}" ${seat.studentId===s.id?'selected':''}>${esc(s.name)} (${esc(s.mobile)})</option>`).join('')}
+        </select>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Shift</label>
+          <select id="smShift" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            ${['Full Day','Morning','Afternoon','Evening'].map(p => `<option ${seat.shift===p?'selected':''}>${p}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Reserved Note</label>
+          <input id="smNote" value="${esc(seat.reservedNote || '')}" placeholder="VIP / Topper" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+      <div class="grid grid-cols-3 gap-2 pt-2">
+        <button onclick="updateSeat('${esc(seat.id)}','occupied')" class="py-2 rounded-xl bg-indigo-600 text-white font-bold">Assign</button>
+        <button onclick="updateSeat('${esc(seat.id)}','reserved')" class="py-2 rounded-xl bg-amber-500 text-white font-bold">Reserve</button>
+        <button onclick="updateSeat('${esc(seat.id)}','available')" class="py-2 rounded-xl bg-emerald-600 text-white font-bold">Set Free</button>
+      </div>
+    </div>
+  `);
+}
+
+function updateSeat(seatId, mode) {
+  const seat = state.seats.find(x => x.id === seatId);
+  if (!seat) return;
+  const oldStu = seat.studentId ? state.students.find(x => x.id === seat.studentId) : null;
+  if (oldStu && (mode !== 'occupied' || oldStu.id !== document.getElementById('smStudent').value)) {
+    oldStu.seatNumber = '';
+    CloudBridge.pushStudent(oldStu);
+  }
+  seat.shift = document.getElementById('smShift').value;
+  seat.reservedNote = document.getElementById('smNote').value.trim();
+  if (mode === 'occupied') {
+    const sid = document.getElementById('smStudent').value;
+    if (!sid) return showToast('Pick a student to assign.', 'warning');
+    const stu = state.students.find(x => x.id === sid);
+    seat.status = 'occupied'; seat.studentId = sid;
+    if (stu) { stu.seatNumber = seat.id; stu.planType = seat.shift; CloudBridge.pushStudent(stu); }
+  } else {
+    seat.status = mode; seat.studentId = null;
+  }
+  saveLocalState();
+  CloudBridge.pushSeat(seat);
+  closeModal();
+  render();
+  showToast(`Seat ${seat.id} updated.`);
+}
+
+// Record Fee Modal
+function openPaymentModal(studentId = '') {
+  const stu = studentId ? state.students.find(x => x.id === studentId) : state.students[0];
+  openModal('Record Fee / Renew Membership', `
+    <form onsubmit="savePaymentForm(event)" class="space-y-3 text-xs">
+      <div>
+        <label class="font-semibold text-slate-500">Student</label>
+        <select id="pmStudent" onchange="const x=state.students.find(s=>s.id===this.value);if(x)document.getElementById('pmAmount').value=x.monthlyFee||state.settings.defaultMonthlyFee" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          ${state.students.map(s => `<option value="${esc(s.id)}" ${stu && s.id===stu.id?'selected':''}>${esc(s.name)} — ${esc(branchName(s.branchId))} (${esc(s.seatNumber||'No Seat')})</option>`).join('')}
+        </select>
+      </div>
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Amount (₹)</label>
+          <input id="pmAmount" type="number" required value="${stu ? (stu.monthlyFee || 700) : 700}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Months</label>
+          <select id="pmMonths" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="1">1 Month</option><option value="2">2 Months</option><option value="3">3 Months</option><option value="6">6 Months</option><option value="12">12 Months</option>
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Mode</label>
+          <select id="pmMode" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option>UPI</option><option>Cash</option><option>Online</option><option>Bank Transfer</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="font-semibold text-slate-500">Remarks</label>
+        <input id="pmRemarks" value="Monthly Renewal" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Record Payment & Auto-Renew</button>
+    </form>
+  `);
+}
+
+function savePaymentForm(ev) {
+  ev.preventDefault();
+  const s = state.students.find(x => x.id === document.getElementById('pmStudent').value);
+  if (!s) return;
+  const amount = Number(document.getElementById('pmAmount').value) || 0;
+  const months = Number(document.getElementById('pmMonths').value) || 1;
+  const baseDate = calcRemainingDays(s.membershipExpiry) > 0 ? s.membershipExpiry : todayIST();
+  const newExpiry = addMonths(baseDate, months);
+
+  s.membershipExpiry = newExpiry;
+  s.paidAmount = amount;
+  s.dueAmount = 0;
+  s.paymentStatus = 'Paid';
+  s.isActiveAccount = true;
+
+  const rcp = {
+    id: uid('RCP'), branchId: s.branchId, studentId: s.id, studentName: s.name,
+    seatNumber: s.seatNumber || '—', amount, durationMonths: months,
+    mode: document.getElementById('pmMode').value, date: todayIST(),
+    status: 'Verified', remarks: document.getElementById('pmRemarks').value.trim(), newExpiry
+  };
+  state.receipts.unshift(rcp);
+  saveLocalState();
+  CloudBridge.pushStudent(s);
+  CloudBridge.pushDoc('receipts', rcp.id, rcp);
+  closeModal();
+  render();
+  showToast(`Recorded ${fmtINR(amount)} for ${s.name}. Unlocked until ${fmtDate(newExpiry)}!`);
+}
+
+function openReceiptPrint(id) {
+  const r = state.receipts.find(x => x.id === id);
+  if (!r) return;
+  openModal(`Fee Receipt — ${r.id}`, `
+    <div class="print-only-area space-y-4 text-xs p-2">
+      <div class="text-center border-b border-slate-200 pb-3">
+        <h2 class="text-lg font-extrabold">${esc(state.settings.libraryName)}</h2>
+        <p class="text-slate-500">${esc(branchName(r.branchId))}</p>
+        <p class="font-mono text-[11px] mt-1">Receipt #${esc(r.id)} • ${fmtDate(r.date)}</p>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <p><b>Student:</b> ${esc(r.studentName)}</p>
+        <p><b>Seat:</b> ${esc(r.seatNumber)}</p>
+        <p><b>Mode:</b> ${esc(r.mode)}</p>
+        <p><b>Duration:</b> ${r.durationMonths || 1} month(s)</p>
+      </div>
+      <div class="p-4 rounded-xl bg-emerald-50 text-emerald-800 text-center">
+        <p class="text-[11px] font-semibold">AMOUNT PAID</p>
+        <p class="text-2xl font-extrabold">${fmtINR(r.amount)}</p>
+      </div>
+      <p class="text-slate-500 text-center">${esc(r.remarks || '')}</p>
+      <button onclick="window.print()" class="no-print w-full py-2.5 rounded-xl bg-indigo-600 text-white font-bold">Print Receipt</button>
+    </div>
+  `);
+}
+
+// Expense & Enquiry Modals
+function openExpenseModal() {
+  openModal('Add Private Expense', `
+    <form onsubmit="saveExpenseForm(event)" class="space-y-3 text-xs">
+      <input id="exTitle" required placeholder="Expense title (e.g. Wi-Fi Bill)" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      <div class="grid grid-cols-2 gap-2">
+        <select id="exBranch" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          ${state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
+        </select>
+        <select id="exCat" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option>Internet</option><option>Electricity</option><option>Rent</option><option>Maintenance</option><option>Magazines</option><option>Staff</option><option>Other</option>
+        </select>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <input id="exAmt" type="number" required placeholder="Amount (₹)" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        <input id="exDate" type="date" value="${todayIST()}" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-rose-600 text-white font-bold">Save Expense</button>
+    </form>
+  `);
+}
+
+function saveExpenseForm(ev) {
+  ev.preventDefault();
+  const x = {
+    id: uid('EXP'), branchId: document.getElementById('exBranch').value,
+    title: document.getElementById('exTitle').value.trim(),
+    category: document.getElementById('exCat').value,
+    amount: Number(document.getElementById('exAmt').value) || 0,
+    date: document.getElementById('exDate').value
+  };
+  state.expenses.unshift(x);
+  saveLocalState();
+  CloudBridge.pushDoc('admin_expenses', x.id, x);
+  closeModal(); render(); showToast('Expense saved (Admin only).');
+}
+
+function openEnquiryModal() {
+  openModal('Add Admission Enquiry', `
+    <form onsubmit="saveEnquiryForm(event)" class="space-y-3 text-xs">
+      <div class="grid grid-cols-2 gap-2">
+        <input id="enqName" required placeholder="Full Name" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        <input id="enqMob" required placeholder="Mobile" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+      <div class="grid grid-cols-3 gap-2">
+        <select id="enqBranch" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          ${state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
+        </select>
+        <select id="enqShift" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option>Full Day</option><option>Morning</option><option>Afternoon</option><option>Evening</option>
+        </select>
+        <select id="enqStatus" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option>Hot</option><option>Follow-Up</option><option>Closed</option>
+        </select>
+      </div>
+      <textarea id="enqNote" rows="2" placeholder="Notes..." class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"></textarea>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white font-bold">Save Enquiry</button>
+    </form>
+  `);
+}
+
+function saveEnquiryForm(ev) {
+  ev.preventDefault();
+  const q = {
+    id: uid('ENQ'), branchId: document.getElementById('enqBranch').value,
+    name: document.getElementById('enqName').value.trim(),
+    mobile: normalizeMobile(document.getElementById('enqMob').value),
+    shift: document.getElementById('enqShift').value,
+    status: document.getElementById('enqStatus').value,
+    note: document.getElementById('enqNote').value.trim(),
+    date: todayIST()
+  };
+  state.enquiries.unshift(q);
+  saveLocalState();
+  CloudBridge.pushDoc('admin_enquiries', q.id, q);
+  closeModal(); render(); showToast('Enquiry added.');
+}
+
+// Branch & Wi-Fi Modal
+function openBranchModal() {
+  openModal('Manage Branches & Wi-Fi Settings', `
+    <div class="space-y-4 text-xs">
+      ${state.branches.map((b, i) => `
+        <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
+          <p class="font-bold text-sm">${esc(b.name)} <span class="text-[10px] font-mono text-slate-400">(${esc(b.id)})</span></p>
+          <div class="grid sm:grid-cols-2 gap-2">
+            <div><label class="text-slate-500">Wi-Fi Name (SSID)</label><input id="bwName-${i}" value="${esc(b.wifiName||'')}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" /></div>
+            <div><label class="text-slate-500">Wi-Fi Password (Active members only)</label><input id="bwPass-${i}" value="${esc(b.wifiPassword||'')}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" /></div>
+          </div>
+          <div><label class="text-slate-500">Branch Rules</label><input id="bwRules-${i}" value="${esc(b.rules||'')}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" /></div>
+          <button onclick="saveBranchWifi(${i})" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold">Save & Sync Branch</button>
+        </div>
+      `).join('')}
+      <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-2">
+        <p class="font-bold">+ Add New Branch</p>
+        <div class="grid sm:grid-cols-3 gap-2">
+          <input id="nbName" placeholder="Branch Name" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          <input id="nbPhone" placeholder="Manager Phone" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          <input id="nbSeats" type="number" value="30" placeholder="Seats" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+        </div>
+        <button onclick="addNewBranch()" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold">Add Branch</button>
+      </div>
+    </div>
+  `, 'max-w-xl');
+}
+
+function saveBranchWifi(idx) {
+  const b = state.branches[idx];
+  if (!b) return;
+  b.wifiName = document.getElementById(`bwName-${idx}`).value.trim();
+  b.wifiPassword = document.getElementById(`bwPass-${idx}`).value.trim();
+  b.rules = document.getElementById(`bwRules-${idx}`).value.trim();
+  saveLocalState();
+  CloudBridge.pushBranch(b);
+  showToast(`Saved Wi-Fi & rules for ${b.name}.`);
+}
+
+function addNewBranch() {
+  const name = document.getElementById('nbName').value.trim();
+  if (!name) return showToast('Enter branch name.', 'warning');
+  const id = 'BR-' + name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  const cap = Math.min(120, Math.max(1, Number(document.getElementById('nbSeats').value) || 20));
+  const b = { id, name, code: 'SSL-' + id.slice(3, 6), address: name, seatCapacity: cap, manager: 'Admin', phone: normalizeMobile(document.getElementById('nbPhone').value), wifiName: '', wifiPassword: '', rules: '' };
+  state.branches.push(b);
+  const prefix = name[0].toUpperCase();
+  for (let i = 1; i <= cap; i++) {
+    const p = String(i).padStart(2, '0');
+    const st = { id: `${prefix}-${p}`, label: `${prefix}${p}`, branchId: id, zone: `${name} Hall`, status: 'available', studentId: null, shift: 'Full Day', reservedNote: '' };
+    state.seats.push(st);
+    CloudBridge.pushSeat(st);
+  }
+  saveLocalState();
+  CloudBridge.pushBranch(b);
+  openBranchModal();
+  render();
+  showToast(`Branch ${name} created with ${cap} seats.`);
+}
+
+// Test Creator Modal (Manual + Questions JSON)
+let editingQuestions = [];
+
+function openTestModal(testId = null) {
+  const existing = testId ? state.tests.find(x => x.id === testId) : null;
+  const t = existing || {
+    id: '', title: '', branchId: 'ALL', category: 'Full-Length Mock', subject: 'General Studies',
+    mode: 'anytime', durationMinutes: 15, startDate: todayIST() + 'T09:00', endDate: addDays(todayIST(), 30) + 'T23:59',
+    marksPerQuestion: 2, negativeMarking: 0.5, optionCount: 4, published: true, questions: []
+  };
+  editingQuestions = JSON.parse(JSON.stringify(t.questions || []));
+  openModal(existing ? 'Edit Mock Test' : 'Create Mock Test (Manual + JSON)', `
+    <form onsubmit="saveTestForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
+      <div class="grid sm:grid-cols-2 gap-2.5">
+        <div class="sm:col-span-2">
+          <label class="font-semibold text-slate-500">Test Title *</label>
+          <input id="tfTitle" required value="${esc(t.title)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Branch Scope</label>
+          <select id="tfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="ALL" ${t.branchId==='ALL'?'selected':''}>All Branches</option>
+            ${state.branches.map(b => `<option value="${esc(b.id)}" ${t.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Subject</label>
+          <input id="tfSubject" value="${esc(t.subject)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div><label class="font-semibold text-slate-500">Mode</label><select id="tfMode" class="w-full mt-1 px-2 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"><option value="anytime" ${t.mode!=='fixed'?'selected':''}>Anytime</option><option value="fixed" ${t.mode==='fixed'?'selected':''}>Fixed-Time</option></select></div>
+        <div><label class="font-semibold text-slate-500">Duration (min)</label><input id="tfDur" type="number" value="${t.durationMinutes}" class="w-full mt-1 px-2 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" /></div>
+        <div><label class="font-semibold text-slate-500">+ Marks</label><input id="tfPos" type="number" step="0.25" value="${t.marksPerQuestion}" class="w-full mt-1 px-2 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" /></div>
+        <div><label class="font-semibold text-slate-500">- Negative</label><input id="tfNeg" type="number" step="0.25" value="${t.negativeMarking}" class="w-full mt-1 px-2 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" /></div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div><label class="font-semibold text-slate-500">Window Start</label><input id="tfStart" type="datetime-local" value="${esc((t.startDate||'').slice(0,16).replace(' ','T'))}" class="w-full mt-1 px-2 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" /></div>
+        <div><label class="font-semibold text-slate-500">Window End</label><input id="tfEnd" type="datetime-local" value="${esc((t.endDate||'').slice(0,16).replace(' ','T'))}" class="w-full mt-1 px-2 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" /></div>
+      </div>
+
+      <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2">
+        <div class="flex items-center justify-between">
+          <p class="font-bold">Questions (<span id="qCount">${editingQuestions.length}</span>)</p>
+          <button type="button" onclick="addBlankQuestion()" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold">+ Add Question</button>
+        </div>
+        <div id="qEditorList" class="space-y-2 max-h-60 overflow-y-auto"></div>
+      </div>
+
+      <div class="flex items-center justify-between pt-1">
+        <label class="flex items-center gap-2 font-semibold"><input id="tfPub" type="checkbox" ${t.published!==false?'checked':''} /> Publish Live Immediately</label>
+        <button type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Save & Sync Test</button>
+      </div>
+    </form>
+  `, 'max-w-2xl');
+  renderQuestionEditor();
+}
+
+function addBlankQuestion() {
+  editingQuestions.push({ id: uid('Q'), text: '', options: ['', '', '', ''], correctIndex: 0, explanation: '', subject: 'General', difficulty: 'Medium' });
+  renderQuestionEditor();
+}
+
+function renderQuestionEditor() {
+  const el = document.getElementById('qEditorList');
+  const cnt = document.getElementById('qCount');
+  if (cnt) cnt.textContent = editingQuestions.length;
+  if (!el) return;
+  el.innerHTML = editingQuestions.map((q, i) => `
+    <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800 space-y-1.5 border border-slate-200 dark:border-slate-700">
+      <div class="flex gap-1.5 items-center">
+        <span class="font-bold">Q${i+1}</span>
+        <input value="${esc(q.text)}" oninput="editingQuestions[${i}].text=this.value" placeholder="Question text..." class="flex-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+        <button type="button" onclick="editingQuestions.splice(${i},1);renderQuestionEditor()" class="text-rose-500 font-bold px-1">✕</button>
+      </div>
+      <div class="grid grid-cols-2 gap-1.5">
+        ${q.options.map((opt, oi) => `
+          <div class="flex items-center gap-1">
+            <input type="radio" name="ans-${i}" ${q.correctIndex===oi?'checked':''} onchange="editingQuestions[${i}].correctIndex=${oi}" title="Mark correct" />
+            <input value="${esc(opt)}" oninput="editingQuestions[${i}].options[${oi}]=this.value" placeholder="Option ${oi+1}" class="flex-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+        `).join('')}
+      </div>
+      <input value="${esc(q.explanation||'')}" oninput="editingQuestions[${i}].explanation=this.value" placeholder="Solution explanation..." class="w-full px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+    </div>
+  `).join('') || `<p class="text-slate-500 text-center py-4">Click "+ Add Question" or use Bulk JSON Builder.</p>`;
+}
+
+function saveTestForm(ev, existingId) {
+  ev.preventDefault();
+  const validQs = editingQuestions.filter(q => q.text.trim());
+  if (!validQs.length) return showToast('Add at least 1 question.', 'warning');
+  const t = {
+    id: existingId || uid('TEST'),
+    title: document.getElementById('tfTitle').value.trim(),
+    branchId: document.getElementById('tfBranch').value,
+    subject: document.getElementById('tfSubject').value.trim(),
+    mode: document.getElementById('tfMode').value,
+    durationMinutes: Number(document.getElementById('tfDur').value) || 15,
+    marksPerQuestion: Number(document.getElementById('tfPos').value) || 1,
+    negativeMarking: Number(document.getElementById('tfNeg').value) || 0,
+    startDate: document.getElementById('tfStart').value,
+    endDate: document.getElementById('tfEnd').value,
+    published: document.getElementById('tfPub').checked,
+    category: 'Mock Test',
+    questions: validQs
+  };
+  if (existingId) {
+    const idx = state.tests.findIndex(x => x.id === existingId);
+    if (idx >= 0) state.tests[idx] = t;
+  } else {
+    state.tests.unshift(t);
+  }
+  saveLocalState();
+  CloudBridge.pushDoc('tests', t.id, t);
+  closeModal(); render(); showToast(`Mock test "${t.title}" saved & synced!`);
+}
+
+function openBulkJsonModal() {
+  const sample = JSON.stringify({
+    title: 'Rajasthan GK Rapid Mock #1',
+    branchId: 'ALL',
+    subject: 'Rajasthan GK',
+    mode: 'anytime',
+    durationMinutes: 10,
+    marksPerQuestion: 2,
+    negativeMarking: 0.5,
+    questions: [
+      { text: 'Banswara is popularly known as the city of?', options: ['Lakes', 'Hundred Islands', 'Blue City', 'Pink City'], correctIndex: 1, explanation: 'Banswara is called the City of Hundred Islands due to the Mahi River islands.' }
+    ]
+  }, null, 2);
+
+  openModal('Bulk JSON Mock Test Builder', `
+    <div class="space-y-3 text-xs">
+      <p class="text-slate-500">Paste a complete Mock Test JSON object (or an array of questions). Supports 4 or 5 options.</p>
+      <textarea id="bulkJsonBox" rows="12" class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono text-[11px]">${esc(sample)}</textarea>
+      <button onclick="importBulkJsonTest()" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Validate & Publish Test</button>
+    </div>
+  `, 'max-w-2xl');
+}
+
+function importBulkJsonTest() {
+  try {
+    const parsed = JSON.parse(document.getElementById('bulkJsonBox').value);
+    const qs = Array.isArray(parsed) ? parsed : (parsed.questions || []);
+    if (!qs.length) throw new Error('No questions found.');
+    const t = {
+      id: uid('TEST'),
+      title: parsed.title || 'Imported Mock Test',
+      branchId: parsed.branchId || 'ALL',
+      subject: parsed.subject || 'General Studies',
+      mode: parsed.mode === 'fixed' ? 'fixed' : 'anytime',
+      durationMinutes: Number(parsed.durationMinutes) || 15,
+      marksPerQuestion: Number(parsed.marksPerQuestion) || 2,
+      negativeMarking: Number(parsed.negativeMarking) || 0.5,
+      startDate: parsed.startDate || todayIST() + 'T00:00',
+      endDate: parsed.endDate || addDays(todayIST(), 30) + 'T23:59',
+      published: true,
+      questions: qs.map((q, i) => ({
+        id: q.id || `Q${i+1}`,
+        text: String(q.text || ''),
+        options: Array.isArray(q.options) ? q.options : [],
+        correctIndex: Number(q.correctIndex || 0),
+        explanation: String(q.explanation || '')
+      }))
+    };
+    state.tests.unshift(t);
+    saveLocalState();
+    CloudBridge.pushDoc('tests', t.id, t);
+    closeModal(); render(); showToast(`Imported "${t.title}" with ${t.questions.length} MCQs!`);
+  } catch (e) { showToast('Invalid JSON: ' + e.message, 'error'); }
+}
+
+// Material Modal (PDF / Note / Explanation Video + Drive Link / Small Chunked PDF)
+function openMaterialModal(id = null) {
+  const existing = id ? state.materials.find(x => x.id === id) : null;
+  const m = existing || { id: '', kind: 'pdf', branchId: 'ALL', title: '', month: new Date().toLocaleString('en-IN',{month:'long'}), year: String(new Date().getFullYear()), subject: 'Current Affairs', url: '', pairedPdfUrl: '', description: '', highlights: [], published: true };
+  openModal(existing ? 'Edit Study Material' : 'Upload PDF / Note / Explanation Video', `
+    <form onsubmit="saveMaterialForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
+      <div class="grid sm:grid-cols-3 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Type</label>
+          <select id="mfKind" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="pdf" ${m.kind==='pdf'?'selected':''}>Current Affairs PDF</option>
+            <option value="note" ${m.kind==='note'?'selected':''}>Study Note</option>
+            <option value="video" ${m.kind==='video'?'selected':''}>Explanation Video</option>
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Branch</label>
+          <select id="mfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="ALL" ${m.branchId==='ALL'?'selected':''}>All Branches</option>
+            ${state.branches.map(b => `<option value="${esc(b.id)}" ${m.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Subject</label>
+          <input id="mfSubject" value="${esc(m.subject||'')}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <div>
+        <label class="font-semibold text-slate-500">Title *</label>
+        <input id="mfTitle" required value="${esc(m.title)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+
+      <div class="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-2">
+        <label class="font-bold text-sky-800 dark:text-sky-300">Recommended (₹0 Storage): Google Drive / YouTube / PDF Link</label>
+        <input id="mfUrl" value="${esc(m.url||'')}" placeholder="Paste Google Drive 'Anyone with link' URL, YouTube URL, or direct .pdf URL" class="w-full px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-700 bg-white dark:bg-slate-900" />
+        <p class="text-[10px] text-sky-700 dark:text-sky-300">Google Drive share links auto-convert to in-app /preview (zero Google Sign-in for students!).</p>
+      </div>
+
+      <div>
+        <label class="font-semibold text-slate-500">OR Upload Small PDF File directly (≤ 2.5 MB, auto-chunked for Firestore)</label>
+        <input id="mfFile" type="file" accept="application/pdf" class="w-full mt-1 text-xs" />
+      </div>
+
+      <div>
+        <label class="font-semibold text-slate-500">Paired PDF Link (optional — for Explanation Videos)</label>
+        <input id="mfPaired" value="${esc(m.pairedPdfUrl||'')}" placeholder="Companion PDF / notes URL" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+
+      <div>
+        <label class="font-semibold text-slate-500">Description</label>
+        <textarea id="mfDesc" rows="2" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">${esc(m.description||'')}</textarea>
+      </div>
+      <div>
+        <label class="font-semibold text-slate-500">Key Highlights (one per line)</label>
+        <textarea id="mfHighlights" rows="3" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">${esc((m.highlights||[]).join('\n'))}</textarea>
+      </div>
+
+      <button type="submit" id="mfSubmitBtn" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Save & Push to Students</button>
+    </form>
+  `, 'max-w-xl');
+}
+
+async function saveMaterialForm(ev, existingId) {
+  ev.preventDefault();
+  const btn = document.getElementById('mfSubmitBtn');
+  btn.disabled = true; btn.textContent = 'Saving...';
+
+  const id = existingId || uid(document.getElementById('mfKind').value.toUpperCase());
+  const existing = existingId ? state.materials.find(x => x.id === existingId) : null;
+  const fileInput = document.getElementById('mfFile');
+  const file = fileInput && fileInput.files[0];
+
+  let chunked = existing ? !!existing.chunked : false;
+  let chunkCount = existing ? (existing.chunkCount || 0) : 0;
+  let sizeStr = existing ? (existing.size || '') : '';
+
+  if (file) {
+    if (file.size > MAX_CHUNKED_PDF_BYTES) {
+      btn.disabled = false; btn.textContent = 'Save & Push to Students';
+      return showToast('PDF > 2.5 MB! Upload to Google Drive ("Anyone with link") and paste the link above.', 'warning');
+    }
+    const base64 = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+    await idbPut(id, base64);
+    chunked = true;
+    sizeStr = (file.size / 1024).toFixed(0) + ' KB';
+    chunkCount = await CloudBridge.pushMaterialChunks(id, base64);
+  }
+
+  const mat = {
+    id,
+    kind: document.getElementById('mfKind').value,
+    branchId: document.getElementById('mfBranch').value,
+    title: document.getElementById('mfTitle').value.trim(),
+    subject: document.getElementById('mfSubject').value.trim(),
+    month: existing ? existing.month : new Date().toLocaleString('en-IN', { month: 'long' }),
+    year: existing ? existing.year : String(new Date().getFullYear()),
+    url: document.getElementById('mfUrl').value.trim(),
+    pairedPdfUrl: document.getElementById('mfPaired').value.trim(),
+    description: document.getElementById('mfDesc').value.trim(),
+    highlights: document.getElementById('mfHighlights').value.split('\n').map(x => x.trim()).filter(Boolean),
+    chunked, chunkCount, size: sizeStr, published: true,
+    uploadDate: todayIST()
+  };
+
+  if (existing) {
+    const idx = state.materials.findIndex(x => x.id === existingId);
+    if (idx >= 0) state.materials[idx] = mat;
+  } else {
+    state.materials.unshift(mat);
+  }
+  saveLocalState();
+  await CloudBridge.pushDoc('materials', mat.id, mat);
+  closeModal(); render(); showToast(`"${mat.title}" synced to Student App!`);
+}
+
+// Notice Modal
+function openNoticeModal() {
+  openModal('Post Notice / Slide Alert', `
+    <form onsubmit="saveNoticeForm(event)" class="space-y-3 text-xs">
+      <div class="grid grid-cols-2 gap-2">
+        <select id="nfBranch" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option value="ALL">All Branches</option>
+          ${state.branches.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
+        </select>
+        <select id="nfType" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option value="announcement">Announcement</option><option value="test">New Test</option><option value="pdf">New PDF</option><option value="video">New Video</option><option value="fee">Fee Notice</option><option value="alert">Urgent Alert</option>
+        </select>
+      </div>
+      <input id="nfTitle" required placeholder="Notice Headline *" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      <textarea id="nfMsg" required rows="3" placeholder="Notice details..." class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"></textarea>
+      <label class="flex items-center gap-2 font-semibold"><input id="nfSlide" type="checkbox" checked /> Show in Live Slide Notification Bar</label>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Publish Live Notice</button>
+    </form>
+  `);
+}
+
+function saveNoticeForm(ev) {
+  ev.preventDefault();
+  const n = {
+    id: uid('NOTIF'),
+    branchId: document.getElementById('nfBranch').value,
+    targetStudentId: 'ALL',
+    type: document.getElementById('nfType').value,
+    title: document.getElementById('nfTitle').value.trim(),
+    message: document.getElementById('nfMsg').value.trim(),
+    isSlide: document.getElementById('nfSlide').checked,
+    date: nowISTString(),
+    createdAt: Date.now()
+  };
+  state.notices.unshift(n);
+  saveLocalState();
+  CloudBridge.pushDoc('notices', n.id, n);
+  closeModal(); render(); showToast('Notice published live to students!');
+}
+
+// =============================================================================
+// BOOT
+// =============================================================================
+document.documentElement.classList.toggle('dark', !!state.settings.darkMode);
+mirrorSharedLocalSnapshot();
+render();
+CloudBridge.init();
+</script>
+</body>
+</html>

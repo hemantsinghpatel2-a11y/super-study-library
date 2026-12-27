@@ -1,0 +1,1226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Super Study Library — Student App</title>
+  <meta name="theme-color" content="#4F46E5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Super Study" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { darkMode: 'class' };
+  </script>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <!-- Firebase v10 Compat SDK (zero setup for students; connects silently) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; -webkit-tap-highlight-color: transparent; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    .animate-in { animation: fadeIn 0.2s ease-out; }
+    @keyframes marquee { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
+    .ticker-track { display: flex; width: max-content; animation: marquee 28s linear infinite; }
+    .ticker-track:hover { animation-play-state: paused; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen transition-colors">
+
+<!-- LOGIN SCREEN -->
+<div id="loginView" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-indigo-600 via-violet-600 to-slate-900">
+  <div class="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6 animate-in">
+    <div class="text-center space-y-2">
+      <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-lg shadow-indigo-500/30">
+        <i data-lucide="book-open" class="w-8 h-8"></i>
+      </div>
+      <h1 id="loginLibName" class="text-xl font-extrabold tracking-tight">Super Study Library</h1>
+      <p class="text-xs text-slate-500 dark:text-slate-400">Student Learning & Digital ID Portal</p>
+    </div>
+
+    <form onsubmit="handleStudentLogin(event)" class="space-y-4">
+      <div>
+        <label class="text-xs font-bold text-slate-600 dark:text-slate-300">Registered 10-Digit Mobile Number</label>
+        <div class="relative mt-1.5">
+          <span class="absolute left-3.5 top-3 text-xs font-bold text-slate-400">+91</span>
+          <input id="loginMobile" type="tel" inputmode="numeric" maxlength="10" required placeholder="9876543210"
+            class="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono font-bold tracking-wider focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+      </div>
+
+      <div>
+        <label class="text-xs font-bold text-slate-600 dark:text-slate-300">Access Code (PIN)</label>
+        <div class="relative mt-1.5">
+          <i data-lucide="key-round" class="w-4 h-4 absolute left-3.5 top-3.5 text-slate-400"></i>
+          <input id="loginPin" type="password" inputmode="numeric" maxlength="8" required placeholder="Enter PIN from Admin"
+            class="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+      </div>
+
+      <p id="loginError" class="hidden text-xs font-semibold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 rounded-xl"></p>
+
+      <button id="loginBtn" type="submit" class="w-full py-3.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:opacity-95 text-white text-sm font-extrabold shadow-lg shadow-indigo-500/25 transition">
+        Sign In to My Portal
+      </button>
+    </form>
+
+    <p class="text-[11px] text-center text-slate-400">Ask your library desk if you need your Access Code.</p>
+  </div>
+</div>
+
+<!-- STUDENT APP SHELL -->
+<div id="portalView" class="hidden min-h-screen flex flex-col pb-20">
+  <!-- Live Slide Notification Bar -->
+  <div id="slideBar" class="hidden bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-700 text-white overflow-hidden py-1.5 text-[11px] font-semibold">
+    <div id="slideTrack" class="ticker-track"></div>
+  </div>
+
+  <!-- Header -->
+  <header class="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 h-14 flex items-center justify-between gap-2">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0">
+        <i data-lucide="book-open" class="w-4 h-4"></i>
+      </div>
+      <div class="min-w-0">
+        <h1 id="hdrLibName" class="font-extrabold text-sm leading-tight truncate">Super Study Library</h1>
+        <p id="hdrBranch" class="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wide truncate"></p>
+      </div>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button onclick="switchTab('notices')" class="relative p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">
+        <i data-lucide="bell" class="w-4 h-4"></i>
+        <span id="unreadDot" class="hidden absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500"></span>
+      </button>
+      <button onclick="toggleTheme()" class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">
+        <i data-lucide="moon" class="w-4 h-4 dark:hidden"></i>
+        <i data-lucide="sun" class="w-4 h-4 hidden dark:inline"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- Expiry Lock Banner -->
+  <div id="expiryBanner" class="hidden mx-4 mt-3 p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-3">
+    <div class="min-w-0">
+      <p class="font-extrabold text-xs text-rose-700 dark:text-rose-300">Membership Expired — Study Tools Locked</p>
+      <p class="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5">Renew to instantly unlock Mock Tests, PDFs, Notes, Videos & Wi-Fi.</p>
+    </div>
+    <button onclick="whatsappAdminRenewal()" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-[11px] font-bold shrink-0">Renew</button>
+  </div>
+
+  <!-- Main Content -->
+  <main id="studentMain" class="flex-1 w-full max-w-3xl mx-auto p-4 space-y-4"></main>
+
+  <!-- Bottom Mobile Nav -->
+  <nav class="fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 px-2 py-1.5">
+    <div id="bottomNav" class="max-w-3xl mx-auto grid grid-cols-5 gap-1"></div>
+  </nav>
+</div>
+
+<!-- Modal Root -->
+<div id="modalRoot"></div>
+
+<!-- Toast Root -->
+<div id="toastRoot" class="fixed top-16 right-4 left-4 sm:left-auto z-[100] flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+
+<script>
+// =============================================================================
+// STEP 1: PASTE THE EXACT SAME 6-LINE FIREBASE CONFIG AS IN admin.html
+// Connects silently in the background — students never see any sync settings.
+// =============================================================================
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyDUiCJLnYBKcVn41HCNN2h6GdevgcxDSF0",
+  authDomain: "super-study-library-404bd.firebaseapp.com",
+  databaseURL: "https://super-study-library-404bd-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "super-study-library-404bd",
+  storageBucket: "super-study-library-404bd.firebasestorage.app",
+  messagingSenderId: "109531128309",
+  appId: "1:109531128309:web:a5e67b4c201dd8fc5080bc",
+  measurementId: "G-8NTDSCH8PL"
+};
+
+// =============================================================================
+// CONSTANTS & HELPERS
+// =============================================================================
+const SESSION_KEY = 'ssl_student_session_v1';
+const SEEN_NOTICES_KEY = 'ssl_student_seen_notices_v1';
+const MISTAKES_KEY = 'ssl_student_mistakes_v1';
+const THEME_KEY = 'ssl_student_dark_v1';
+const SHARED_PREFIX = 'ssl_shared_v1_';
+const BC_CHANNEL_NAME = 'ssl_realtime_v1';
+
+const broadcast = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel(BC_CHANNEL_NAME) : null;
+
+let db = null;
+let isCloud = false;
+let unsubs = [];
+
+let session = null;     // { mobile, accessCode, studentId, branchId }
+let me = null;          // Logged-in student record
+let meta = { libraryName: 'Super Study Library', adminPhone: '9588292705' };
+let branches = [];
+let myWifi = null;
+let branchSeats = [];   // Sanitized seat status for own branch ONLY
+let notices = [];
+let tests = [];
+let attempts = [];
+let materials = [];
+let receipts = [];
+let myRequests = [];
+let seenNoticeIds = new Set(JSON.parse(localStorage.getItem(SEEN_NOTICES_KEY) || '[]'));
+let mistakes = JSON.parse(localStorage.getItem(MISTAKES_KEY) || '[]');
+
+let currentTab = 'home';
+let matFilter = 'all';
+let activeExam = null;       // Running CBT engine state
+let examTimer = null;
+
+function todayIST() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+function nowISTString() {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: true
+  }).format(new Date());
+}
+
+function normalizeMobile(v) {
+  let d = String(v || '').replace(/\D/g, '');
+  if (d.length > 10 && d.startsWith('91')) d = d.slice(-10);
+  if (d.length > 10) d = d.slice(-10);
+  return d;
+}
+
+function calcRemainingDays(expiryStr) {
+  if (!expiryStr) return 0;
+  const today = new Date(todayIST() + 'T00:00:00');
+  const expiry = new Date(expiryStr + 'T00:00:00');
+  return Math.ceil((expiry.getTime() - today.getTime()) / 86400000);
+}
+
+function isExpired() {
+  if (!me) return true;
+  if (me.isActiveAccount === false) return true;
+  return calcRemainingDays(me.membershipExpiry) < 0;
+}
+
+function getMembershipInfo() {
+  if (!me || me.isActiveAccount === false) return { label: 'Account Disabled', code: 'expired', days: 0, pill: 'bg-rose-500/20 text-rose-100 border-rose-300/30' };
+  const days = calcRemainingDays(me.membershipExpiry);
+  if (days < 0) return { label: `Expired (${Math.abs(days)}d ago)`, code: 'expired', days, pill: 'bg-rose-500 text-white border-rose-300/40' };
+  if (days <= 7) return { label: `Expiring in ${days}d`, code: 'expiring', days, pill: 'bg-amber-400 text-amber-950 border-amber-200/40' };
+  return { label: `Active • ${days}d left`, code: 'active', days, pill: 'bg-emerald-400 text-emerald-950 border-emerald-200/40' };
+}
+
+function fmtDate(dStr) {
+  if (!dStr) return '—';
+  const d = new Date(dStr + (dStr.length === 10 ? 'T00:00:00' : ''));
+  if (isNaN(d)) return dStr;
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function fmtINR(n) { return '₹' + Number(n || 0).toLocaleString('en-IN'); }
+
+function esc(str) {
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function uid(p) { return `${p}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`; }
+
+function myBranchObj() { return branches.find(b => b.id === (me && me.branchId)) || null; }
+function myBranchName() { const b = myBranchObj(); return b ? b.name : (me ? me.branchId : ''); }
+
+// STRICT BRANCH ISOLATION
+function inMyBranch(item) {
+  if (!me || !item) return false;
+  return !item.branchId || item.branchId === 'ALL' || item.branchId === me.branchId;
+}
+
+function toEmbedUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!url) return '';
+  const drive = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([a-zA-Z0-9_-]+)/);
+  if (drive) return `https://drive.google.com/file/d/${drive[1]}/preview`;
+  const yt = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/);
+  if (yt) return `https://www.youtube.com/embed/${yt[1]}?rel=0`;
+  return url;
+}
+
+function showToast(msg, type = 'info') {
+  const root = document.getElementById('toastRoot');
+  const el = document.createElement('div');
+  const cls = type === 'error' ? 'bg-rose-600 text-white' : type === 'success' ? 'bg-emerald-600 text-white' : 'bg-slate-900 dark:bg-indigo-600 text-white';
+  el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-xl text-xs font-semibold flex items-center justify-between gap-2 animate-in ${cls}`;
+  el.innerHTML = `<span>${esc(msg)}</span><button onclick="this.parentElement.remove()" class="opacity-80">✕</button>`;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+
+function toggleTheme() {
+  const dark = !document.documentElement.classList.contains('dark');
+  document.documentElement.classList.toggle('dark', dark);
+  localStorage.setItem(THEME_KEY, dark ? '1' : '0');
+}
+
+function whatsappAdminRenewal() {
+  const b = myBranchObj();
+  const phone = normalizeMobile((b && b.phone) || meta.adminPhone || '9588292705');
+  const msg = `Hello ${meta.libraryName}, I would like to renew my membership.\nName: ${me ? me.name : ''}\nBranch: ${myBranchName()}\nSeat: ${me ? (me.seatNumber || '—') : ''}\nMobile: ${me ? me.mobile : ''}`;
+  window.open(`https://wa.me/91${phone}?text=${encodeURIComponent(msg)}`, '_blank');
+}
+
+// =============================================================================
+// SILENT CLOUD CONNECTION (Firebase Firestore + Local Mode Fallback)
+// =============================================================================
+function initFirebase() {
+  const ok = !!(FIREBASE_CONFIG && FIREBASE_CONFIG.apiKey && !String(FIREBASE_CONFIG.apiKey).startsWith('YOUR_') && FIREBASE_CONFIG.projectId && typeof firebase !== 'undefined');
+  if (!ok) { isCloud = false; return; }
+  try {
+    if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    db = firebase.firestore();
+    isCloud = true;
+  } catch (e) {
+    console.warn('Firebase init fallback to local:', e);
+    isCloud = false;
+  }
+}
+
+function loadLocalShared() {
+  try {
+    meta = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'meta') || JSON.stringify(meta));
+    branches = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'branches') || '[]');
+    const allWifi = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'wifi') || '[]');
+    const allSeats = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'seats') || '[]');
+    const allNotices = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'notices') || '[]');
+    const allTests = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'tests') || '[]');
+    const allAttempts = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'attempts') || '[]');
+    const allMaterials = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'materials') || '[]');
+    const allReceipts = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'receipts') || '[]');
+    const allReqs = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'requests') || '[]');
+
+    if (me) {
+      myWifi = allWifi.find(w => w.branchId === me.branchId) || null;
+      branchSeats = allSeats.filter(s => s.branchId === me.branchId);
+      notices = allNotices.filter(n => inMyBranch(n) && (!n.targetStudentId || n.targetStudentId === 'ALL' || n.targetStudentId === me.id))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      tests = allTests.filter(t => t.published !== false && inMyBranch(t));
+      attempts = allAttempts.filter(a => inMyBranch(a)).sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds||99999) - (b.timeTakenSeconds||99999)));
+      materials = allMaterials.filter(m => m.published !== false && inMyBranch(m));
+      receipts = allReceipts.filter(r => r.studentId === me.id).sort((a, b) => (b.date||'').localeCompare(a.date||''));
+      myRequests = allReqs.filter(r => r.studentId === me.id).sort((a, b) => (b.createdAt||0) - (a.createdAt||0));
+    }
+  } catch (e) { console.warn('Local read error:', e); }
+}
+
+function clearListeners() {
+  unsubs.forEach(fn => { try { fn(); } catch (e) {} });
+  unsubs = [];
+}
+
+function attachRealtimeListeners() {
+  clearListeners();
+  if (!isCloud || !db || !me) {
+    loadLocalShared();
+    renderPortal();
+    return;
+  }
+
+  let firstNoticeLoad = true;
+
+  // 1. Watch ONLY my own student document (live renewal unlock + auto-logout if PIN reset)
+  unsubs.push(
+    db.collection('students').doc(session.mobile).onSnapshot((doc) => {
+      if (!doc.exists) {
+        handleLogout('Your account is no longer active. Contact the library desk.');
+        return;
+      }
+      const data = { ...doc.data(), mobile: doc.id };
+      if (data.accessCode !== session.accessCode) {
+        handleLogout('Your Access Code was changed by Admin. Please sign in with the new code.');
+        return;
+      }
+      if (data.isActiveAccount === false) {
+        handleLogout('Your account has been disabled by Admin.');
+        return;
+      }
+      const wasExp = isExpired();
+      me = data;
+      if (wasExp && !isExpired()) showToast('Membership renewed! All study tools are unlocked ✓', 'success');
+      renderPortal();
+    }, (err) => console.warn('student listener:', err.message))
+  );
+
+  // 2. Public branch metadata
+  unsubs.push(
+    db.collection('branches').onSnapshot((snap) => {
+      branches = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      renderPortal();
+    })
+  );
+
+  // 3. Branch Wi-Fi & rules (only my branch doc)
+  unsubs.push(
+    db.collection('branch_wifi').doc(me.branchId).onSnapshot((doc) => {
+      myWifi = doc.exists ? doc.data() : null;
+      renderPortal();
+    })
+  );
+
+  // 4. Sanitized own-branch seat map (no private info)
+  unsubs.push(
+    db.collection('seat_map').where('branchId', '==', me.branchId).onSnapshot((snap) => {
+      branchSeats = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.id.localeCompare(b.id));
+      if (currentTab === 'profile') renderPortal();
+    })
+  );
+
+  // 5. Branch-scoped live notices + slide bar + unread toast alert
+  unsubs.push(
+    db.collection('notices').onSnapshot((snap) => {
+      const next = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+        .filter(n => inMyBranch(n) && (!n.targetStudentId || n.targetStudentId === 'ALL' || n.targetStudentId === me.id))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (!firstNoticeLoad) {
+        next.forEach(n => {
+          if (!notices.some(old => old.id === n.id)) {
+            showToast(`New Notice: ${n.title}`, 'info');
+          }
+        });
+      }
+      firstNoticeLoad = false;
+      notices = next;
+      renderPortal();
+    })
+  );
+
+  // 6. Branch-scoped published mock tests
+  unsubs.push(
+    db.collection('tests').onSnapshot((snap) => {
+      tests = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(t => t.published !== false && inMyBranch(t));
+      if (currentTab === 'tests' || currentTab === 'home') renderPortal();
+    })
+  );
+
+  // 7. Live branch leaderboard (sanitized attempts)
+  unsubs.push(
+    db.collection('test_attempts').onSnapshot((snap) => {
+      attempts = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+        .filter(a => inMyBranch(a))
+        .sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds||99999) - (b.timeTakenSeconds||99999)));
+      if (currentTab === 'tests') renderPortal();
+    })
+  );
+
+  // 8. Branch-scoped materials (PDFs, Notes, Explanation Videos)
+  unsubs.push(
+    db.collection('materials').onSnapshot((snap) => {
+      materials = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(m => m.published !== false && inMyBranch(m));
+      if (currentTab === 'study' || currentTab === 'home') renderPortal();
+    })
+  );
+
+  // 9. Own Fee Receipts
+  unsubs.push(
+    db.collection('receipts').where('studentId', '==', me.id).onSnapshot((snap) => {
+      receipts = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.date||'').localeCompare(a.date||''));
+      if (currentTab === 'profile') renderPortal();
+    })
+  );
+
+  // 10. Own Desk Requests
+  unsubs.push(
+    db.collection('desk_requests').where('studentId', '==', me.id).onSnapshot((snap) => {
+      myRequests = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt||0) - (a.createdAt||0));
+      if (currentTab === 'profile') renderPortal();
+    })
+  );
+}
+
+// Same-browser real-time sync in Local Mode (when Firebase keys aren't pasted yet)
+if (broadcast) {
+  broadcast.onmessage = (ev) => {
+    if (!ev.data || ev.data.source === 'student' || isCloud || !me) return;
+    if (ev.data.type === 'SSL_DATA_UPDATED') {
+      const allStudents = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]');
+      const updated = allStudents.find(s => normalizeMobile(s.mobile) === session.mobile);
+      if (!updated) return handleLogout('Account removed by Admin.');
+      if (updated.accessCode !== session.accessCode) return handleLogout('Your Access Code was updated by Admin. Sign in again.');
+      me = updated;
+      loadLocalShared();
+      renderPortal();
+    }
+  };
+}
+
+// =============================================================================
+// AUTH: SIMPLE 2-FIELD LOGIN (Mobile + Access Code) & PERSISTENT SESSION
+// =============================================================================
+async function handleStudentLogin(ev) {
+  ev.preventDefault();
+  const mobile = normalizeMobile(document.getElementById('loginMobile').value);
+  const pin = document.getElementById('loginPin').value.trim();
+  const errEl = document.getElementById('loginError');
+  const btn = document.getElementById('loginBtn');
+  errEl.classList.add('hidden');
+
+  if (mobile.length !== 10) { errEl.textContent = 'Please enter a valid 10-digit mobile number.'; errEl.classList.remove('hidden'); return; }
+  if (!pin) { errEl.textContent = 'Please enter the Access Code provided by Admin.'; errEl.classList.remove('hidden'); return; }
+
+  btn.disabled = true; btn.textContent = 'Verifying...';
+  try {
+    let studentDoc = null;
+    if (isCloud && db) {
+      // Single-doc lookup by mobile (never downloads all students!)
+      const snap = await db.collection('students').doc(mobile).get();
+      if (snap.exists) studentDoc = { ...snap.data(), mobile: snap.id };
+    } else {
+      const list = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]');
+      studentDoc = list.find(s => normalizeMobile(s.mobile) === mobile) || null;
+    }
+
+    if (!studentDoc) throw new Error('Mobile number not found. Check with your library desk.');
+    if (studentDoc.isActiveAccount === false) throw new Error('This account is disabled. Please contact Admin.');
+    if (String(studentDoc.accessCode || '') !== pin) throw new Error('Incorrect Access Code (PIN).');
+
+    me = studentDoc;
+    session = { mobile, accessCode: pin, studentId: me.id, branchId: me.branchId };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    enterPortal();
+  } catch (e) {
+    errEl.textContent = e.message || 'Login failed. Try again.';
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Sign In to My Portal';
+  }
+}
+
+function enterPortal() {
+  document.getElementById('loginView').classList.add('hidden');
+  document.getElementById('portalView').classList.remove('hidden');
+  attachRealtimeListeners();
+  renderPortal();
+}
+
+function handleLogout(reason = '') {
+  clearListeners();
+  if (examTimer) { clearInterval(examTimer); examTimer = null; }
+  activeExam = null;
+  session = null;
+  me = null;
+  localStorage.removeItem(SESSION_KEY);
+  document.getElementById('portalView').classList.add('hidden');
+  document.getElementById('loginView').classList.remove('hidden');
+  document.getElementById('loginPin').value = '';
+  if (reason) {
+    const errEl = document.getElementById('loginError');
+    errEl.textContent = reason;
+    errEl.classList.remove('hidden');
+  }
+}
+
+async function restoreSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return;
+    session = JSON.parse(raw);
+    if (!session || !session.mobile || !session.accessCode) return;
+    if (isCloud && db) {
+      const snap = await db.collection('students').doc(session.mobile).get();
+      if (!snap.exists || String(snap.data().accessCode) !== String(session.accessCode) || snap.data().isActiveAccount === false) {
+        handleLogout('Session expired. Please sign in again.');
+        return;
+      }
+      me = { ...snap.data(), mobile: snap.id };
+    } else {
+      const list = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]');
+      const found = list.find(s => normalizeMobile(s.mobile) === session.mobile && String(s.accessCode) === String(session.accessCode));
+      if (!found) { handleLogout(); return; }
+      me = found;
+    }
+    enterPortal();
+  } catch (e) { console.warn('Session restore:', e); }
+}
+
+// =============================================================================
+// NAVIGATION & RENDER
+// =============================================================================
+const TABS = [
+  { id: 'home', label: 'Home', icon: 'home' },
+  { id: 'tests', label: 'Tests', icon: 'clipboard-list' },
+  { id: 'study', label: 'PDFs', icon: 'file-text' },
+  { id: 'notices', label: 'Alerts', icon: 'bell' },
+  { id: 'profile', label: 'Profile', icon: 'user' }
+];
+
+function switchTab(id) {
+  if (activeExam) {
+    if (!confirm('Leave the running test? Unsubmitted answers will be lost.')) return;
+    clearInterval(examTimer); examTimer = null; activeExam = null;
+  }
+  currentTab = id;
+  if (id === 'notices') {
+    notices.forEach(n => seenNoticeIds.add(n.id));
+    localStorage.setItem(SEEN_NOTICES_KEY, JSON.stringify([...seenNoticeIds].slice(-100)));
+  }
+  renderPortal();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function renderPortal() {
+  if (!me) return;
+  document.getElementById('hdrLibName').textContent = meta.libraryName || 'Super Study Library';
+  document.getElementById('hdrBranch').textContent = myBranchName();
+
+  // Slide notification bar
+  const slides = notices.filter(n => n.isSlide);
+  const bar = document.getElementById('slideBar');
+  if (slides.length) {
+    bar.classList.remove('hidden');
+    const items = slides.map(s => `<span class="mx-6 whitespace-nowrap">📢 ${esc(s.title)}</span>`).join('');
+    document.getElementById('slideTrack').innerHTML = items + items;
+  } else {
+    bar.classList.add('hidden');
+  }
+
+  // Unread bell indicator
+  const unreadCount = notices.filter(n => !seenNoticeIds.has(n.id)).length;
+  document.getElementById('unreadDot').classList.toggle('hidden', unreadCount === 0);
+
+  // Expiry lock banner
+  document.getElementById('expiryBanner').classList.toggle('hidden', !isExpired());
+
+  // Bottom Nav
+  document.getElementById('bottomNav').innerHTML = TABS.map(t => {
+    const act = currentTab === t.id && !activeExam;
+    return `
+      <button onclick="switchTab('${t.id}')" class="flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-bold transition ${act ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60' : 'text-slate-500 dark:text-slate-400'}">
+        <i data-lucide="${t.icon}" class="w-4 h-4 mb-0.5"></i>
+        <span>${t.label}</span>
+      </button>`;
+  }).join('');
+
+  const main = document.getElementById('studentMain');
+  if (activeExam) {
+    main.innerHTML = viewCBTExam();
+  } else {
+    switch (currentTab) {
+      case 'home': main.innerHTML = viewHome(); break;
+      case 'tests': main.innerHTML = viewTests(); break;
+      case 'study': main.innerHTML = viewStudy(); break;
+      case 'notices': main.innerHTML = viewNotices(); break;
+      case 'profile': main.innerHTML = viewProfile(); break;
+    }
+  }
+  lucide.createIcons();
+}
+
+// =============================================================================
+// VIEW: HOME (Digital ID Card + Quick Tiles + Wi-Fi)
+// =============================================================================
+function viewHome() {
+  const info = getMembershipInfo();
+  const locked = isExpired();
+  return `
+    <!-- Digital Library ID Card -->
+    <div class="rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-600 to-indigo-900 text-white p-5 shadow-xl shadow-indigo-500/20 relative overflow-hidden">
+      <div class="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-white/10"></div>
+      <div class="relative flex items-start justify-between gap-2">
+        <div>
+          <p class="text-[10px] uppercase tracking-widest text-indigo-200 font-bold">Digital Library ID Card</p>
+          <h2 class="text-xl font-extrabold mt-1">${esc(me.name)}</h2>
+          <p class="text-xs text-indigo-100 mt-0.5">${esc(myBranchName())} • ${esc(me.id)}</p>
+        </div>
+        <span class="px-2.5 py-1 rounded-full text-[11px] font-extrabold border shrink-0 ${info.pill}">${esc(info.label)}</span>
+      </div>
+      <div class="relative grid grid-cols-3 gap-2 mt-5 pt-4 border-t border-white/15 text-xs">
+        <div><p class="text-[10px] text-indigo-200 uppercase">Seat No.</p><p class="font-mono font-extrabold text-base">${esc(me.seatNumber || '—')}</p></div>
+        <div><p class="text-[10px] text-indigo-200 uppercase">Shift</p><p class="font-bold">${esc(me.planType || 'Full Day')}</p></div>
+        <div><p class="text-[10px] text-indigo-200 uppercase">Valid Till</p><p class="font-bold">${fmtDate(me.membershipExpiry)}</p></div>
+      </div>
+    </div>
+
+    <!-- Quick Stats -->
+    <div class="grid grid-cols-3 gap-2.5">
+      <button onclick="switchTab('tests')" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 text-left">
+        <i data-lucide="clipboard-list" class="w-5 h-5 text-indigo-600 dark:text-indigo-400"></i>
+        <p class="text-lg font-extrabold mt-1">${tests.length}</p>
+        <p class="text-[11px] text-slate-500">Mock Tests</p>
+      </button>
+      <button onclick="switchTab('study')" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 text-left">
+        <i data-lucide="file-text" class="w-5 h-5 text-sky-600 dark:text-sky-400"></i>
+        <p class="text-lg font-extrabold mt-1">${materials.length}</p>
+        <p class="text-[11px] text-slate-500">PDFs & Notes</p>
+      </button>
+      <button onclick="switchTab('notices')" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 text-left">
+        <i data-lucide="bell" class="w-5 h-5 text-amber-500"></i>
+        <p class="text-lg font-extrabold mt-1">${notices.length}</p>
+        <p class="text-[11px] text-slate-500">Alerts</p>
+      </button>
+    </div>
+
+    <!-- Wi-Fi & Branch Rules (Auto-Locked on Expiry) -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-sm flex items-center gap-2"><i data-lucide="wifi" class="w-4 h-4 text-emerald-500"></i> Branch Wi-Fi & Rules</h3>
+        ${locked ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700">🔒 Locked</span>' : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Active</span>'}
+      </div>
+      ${locked ? `
+        <p class="text-xs text-slate-500">Renew your membership to unlock the branch Wi-Fi password.</p>
+      ` : `
+        <div class="grid grid-cols-2 gap-2 text-xs p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
+          <div><p class="text-[10px] text-slate-400 uppercase font-bold">Network (SSID)</p><p class="font-bold mt-0.5">${esc((myWifi && myWifi.wifiName) || 'Ask Desk')}</p></div>
+          <div><p class="text-[10px] text-slate-400 uppercase font-bold">Password</p><p class="font-mono font-extrabold text-indigo-600 dark:text-indigo-400 mt-0.5">${esc((myWifi && myWifi.wifiPassword) || '—')}</p></div>
+        </div>
+        ${(myWifi && myWifi.rules) ? `<p class="text-[11px] text-slate-500 pt-1">${esc(myWifi.rules)}</p>` : ''}
+      `}
+    </div>
+
+    <!-- Latest Notices -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-sm">Latest Updates</h3>
+        <button onclick="switchTab('notices')" class="text-xs font-bold text-indigo-600 dark:text-indigo-400">See all</button>
+      </div>
+      ${notices.slice(0, 3).map(n => `
+        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70">
+          <p class="font-bold text-xs">${esc(n.title)}</p>
+          <p class="text-[11px] text-slate-500 mt-0.5 line-clamp-2">${esc(n.message)}</p>
+        </div>
+      `).join('') || `<p class="text-xs text-slate-500 text-center py-4">No notices yet.</p>`}
+    </div>
+  `;
+}
+
+// =============================================================================
+// VIEW: MOCK TESTS, LEADERBOARD & MISTAKE NOTEBOOK
+// =============================================================================
+function viewTests() {
+  const locked = isExpired();
+  if (locked) return lockedCard('Mock Tests & Leaderboards');
+
+  const myAttempts = attempts.filter(a => a.studentId === me.id);
+  return `
+    <div class="flex items-center justify-between">
+      <h2 class="font-extrabold text-base">CBT Mock Tests</h2>
+      <button onclick="openMistakeNotebook()" class="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 text-xs font-bold">Mistake Notebook (${mistakes.length})</button>
+    </div>
+
+    <div class="space-y-3">
+      ${tests.map(t => {
+        const done = myAttempts.filter(a => a.testId === t.id);
+        const now = Date.now();
+        const isFixed = t.mode === 'fixed';
+        const beforeStart = isFixed && t.startDate && now < new Date(t.startDate).getTime();
+        const afterEnd = isFixed && t.endDate && now > new Date(t.endDate).getTime();
+        return `
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+            <div>
+              <div class="flex flex-wrap gap-1.5 mb-1">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(isFixed ? 'Fixed-Time' : 'Anytime')}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800">${(t.questions||[]).length} Qs • ${t.durationMinutes}m</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">+${t.marksPerQuestion} / -${t.negativeMarking}</span>
+              </div>
+              <h3 class="font-bold text-sm">${esc(t.title)}</h3>
+              <p class="text-[11px] text-slate-500 mt-0.5">${esc(t.subject || '')}${done.length ? ` • Best: ${Math.max(...done.map(d => d.totalMarks))}/${done[0].maxMarks}` : ''}</p>
+            </div>
+            <div class="flex gap-2">
+              <button ${beforeStart || afterEnd ? 'disabled' : ''} onclick="startExam('${esc(t.id)}')" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold">
+                ${beforeStart ? 'Opens Soon' : afterEnd ? 'Window Closed' : done.length ? 'Re-Attempt Test' : 'Start Test'}
+              </button>
+              <button onclick="openLeaderboard('${esc(t.id)}')" class="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Ranks</button>
+            </div>
+          </div>`;
+      }).join('') || `<p class="text-xs text-slate-500 text-center py-8">No active tests for your branch right now.</p>`}
+    </div>
+
+    ${myAttempts.length ? `
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+        <h3 class="font-bold text-sm">My Recent Attempts</h3>
+        ${myAttempts.slice(0, 6).map(a => `
+          <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <p class="font-bold truncate">${esc(a.testTitle)}</p>
+              <p class="text-[11px] text-slate-500">Acc: ${Number(a.accuracy||0).toFixed(0)}% • ${esc(a.date||'')}</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="font-extrabold text-indigo-600 dark:text-indigo-400">${a.totalMarks}/${a.maxMarks}</span>
+              <button onclick="openAttemptReview('${esc(a.id)}')" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 font-bold">Review</button>
+            </div>
+          </div>`).join('')}
+      </div>` : ''}
+  `;
+}
+
+// CBT EXAM ENGINE
+function startExam(testId) {
+  const t = tests.find(x => x.id === testId);
+  if (!t || !(t.questions || []).length) return showToast('Test has no questions.', 'error');
+  activeExam = {
+    test: t,
+    idx: 0,
+    answers: {},
+    marked: {},
+    remainingSec: (Number(t.durationMinutes) || 10) * 60,
+    startedAt: Date.now()
+  };
+  if (examTimer) clearInterval(examTimer);
+  examTimer = setInterval(() => {
+    if (!activeExam) return;
+    activeExam.remainingSec--;
+    const timerEl = document.getElementById('examTimerText');
+    if (timerEl) {
+      const m = Math.floor(Math.max(0, activeExam.remainingSec) / 60);
+      const s = Math.max(0, activeExam.remainingSec) % 60;
+      timerEl.textContent = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+      if (activeExam.remainingSec <= 60) timerEl.classList.add('text-rose-500');
+    }
+    if (activeExam.remainingSec <= 0) submitExam(true);
+  }, 1000);
+  renderPortal();
+}
+
+function viewCBTExam() {
+  const { test, idx, answers, marked, remainingSec } = activeExam;
+  const qs = test.questions;
+  const q = qs[idx];
+  const m = Math.floor(remainingSec / 60);
+  const s = remainingSec % 60;
+  return `
+    <div class="space-y-4">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <p class="font-bold text-xs truncate">${esc(test.title)}</p>
+          <p class="text-[11px] text-slate-500">Question ${idx + 1} of ${qs.length}</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="examTimerText" class="font-mono font-extrabold text-sm px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}</span>
+          <button onclick="submitExam(false)" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">Submit</button>
+        </div>
+      </div>
+
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        <p class="text-sm font-bold leading-relaxed">${idx + 1}. ${esc(q.text)}</p>
+        <div class="space-y-2">
+          ${q.options.map((opt, oi) => {
+            const picked = answers[q.id || idx] === oi;
+            return `
+              <button onclick="pickAnswer('${esc(q.id || idx)}', ${oi})" class="w-full text-left p-3 rounded-xl border text-xs font-semibold transition flex items-center gap-3 ${
+                picked ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }">
+                <span class="w-6 h-6 rounded-full border flex items-center justify-center text-[11px] font-bold shrink-0 ${picked ? 'bg-indigo-600 text-white border-indigo-600' : ''}">${String.fromCharCode(65 + oi)}</span>
+                <span>${esc(opt)}</span>
+              </button>`;
+          }).join('')}
+        </div>
+
+        <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <button onclick="toggleMark('${esc(q.id || idx)}')" class="px-3 py-2 rounded-xl text-xs font-bold ${marked[q.id || idx] ? 'bg-amber-500 text-white' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'}">${marked[q.id || idx] ? 'Marked ★' : 'Mark Review'}</button>
+          <button onclick="clearAnswer('${esc(q.id || idx)}')" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Clear</button>
+          <div class="flex gap-2 ml-auto">
+            <button ${idx===0?'disabled':''} onclick="activeExam.idx--;renderPortal()" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 disabled:opacity-40 text-xs font-bold">Prev</button>
+            ${idx < qs.length - 1
+              ? `<button onclick="activeExam.idx++;renderPortal()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">Next</button>`
+              : `<button onclick="submitExam(false)" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Finish</button>`}
+          </div>
+        </div>
+      </div>
+
+      <!-- Question Palette -->
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
+        <p class="text-[11px] font-bold text-slate-500 mb-2">Question Palette</p>
+        <div class="grid grid-cols-8 sm:grid-cols-10 gap-1.5">
+          ${qs.map((item, i) => {
+            const key = item.id || i;
+            const cls = i === idx ? 'ring-2 ring-indigo-500 ' : '';
+            const bg = marked[key] ? 'bg-amber-500 text-white' : answers[key] !== undefined ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800';
+            return `<button onclick="activeExam.idx=${i};renderPortal()" class="h-8 rounded-lg text-xs font-bold ${cls}${bg}">${i + 1}</button>`;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function pickAnswer(key, oi) { activeExam.answers[key] = oi; renderPortal(); }
+function clearAnswer(key) { delete activeExam.answers[key]; renderPortal(); }
+function toggleMark(key) { activeExam.marked[key] = !activeExam.marked[key]; renderPortal(); }
+
+async function submitExam(auto = false) {
+  if (!activeExam) return;
+  if (!auto && !confirm('Submit your mock test now?')) return;
+  clearInterval(examTimer); examTimer = null;
+
+  const { test, answers, startedAt } = activeExam;
+  const qs = test.questions;
+  let correct = 0, incorrect = 0, unattempted = 0;
+  qs.forEach((q, i) => {
+    const key = q.id || i;
+    const ans = answers[key];
+    if (ans === undefined) unattempted++;
+    else if (Number(ans) === Number(q.correctIndex)) correct++;
+    else {
+      incorrect++;
+      if (!mistakes.some(m => m.text === q.text)) {
+        mistakes.unshift({ testTitle: test.title, text: q.text, options: q.options, correctIndex: q.correctIndex, yourAnswer: ans, explanation: q.explanation || '' });
+      }
+    }
+  });
+  mistakes = mistakes.slice(0, 80);
+  localStorage.setItem(MISTAKES_KEY, JSON.stringify(mistakes));
+
+  const pos = Number(test.marksPerQuestion) || 1;
+  const neg = Number(test.negativeMarking) || 0;
+  const maxMarks = qs.length * pos;
+  const totalMarks = Number((correct * pos - incorrect * neg).toFixed(2));
+  const attempted = correct + incorrect;
+  const accuracy = attempted ? Number(((correct / attempted) * 100).toFixed(1)) : 0;
+  const percentage = maxMarks ? Number(((totalMarks / maxMarks) * 100).toFixed(1)) : 0;
+  const timeTakenSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+
+  // Sanitized attempt doc (NO mobile number or PIN!)
+  const attempt = {
+    id: `ATT-${test.id}-${me.id}-${Date.now()}`,
+    testId: test.id, testTitle: test.title,
+    studentId: me.id, studentName: me.name, branchId: me.branchId,
+    totalQuestions: qs.length, correct, incorrect, unattempted,
+    totalMarks, maxMarks, percentage, accuracy, timeTakenSeconds,
+    answers, date: nowISTString(), submittedAt: Date.now()
+  };
+
+  activeExam = null;
+  if (isCloud && db) {
+    try { await db.collection('test_attempts').doc(attempt.id).set(attempt); }
+    catch (e) { showToast('Saved locally; cloud sync error: ' + e.message, 'error'); }
+  } else {
+    const all = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'attempts') || '[]');
+    all.unshift(attempt);
+    localStorage.setItem(SHARED_PREFIX + 'attempts', JSON.stringify(all));
+    if (broadcast) broadcast.postMessage({ type: 'SSL_STUDENT_UPDATE', source: 'student', toast: `${me.name} submitted ${test.title}!` });
+    attempts.unshift(attempt);
+  }
+  showToast(auto ? 'Time up! Test auto-submitted.' : 'Test submitted! Live rank updated ✓', 'success');
+  renderPortal();
+  openScorecard(attempt);
+}
+
+function openScorecard(a) {
+  openModal('Instant Scorecard', `
+    <div class="space-y-4 text-xs text-center">
+      <div class="p-5 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white">
+        <p class="uppercase text-[10px] tracking-widest opacity-80">Total Score</p>
+        <p class="text-4xl font-extrabold mt-1">${a.totalMarks} / ${a.maxMarks}</p>
+        <p class="text-sm font-semibold mt-1">${a.percentage}% • Accuracy ${a.accuracy}%</p>
+      </div>
+      <div class="grid grid-cols-3 gap-2">
+        <div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"><p class="text-lg font-extrabold">${a.correct}</p><p>Correct</p></div>
+        <div class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300"><p class="text-lg font-extrabold">${a.incorrect}</p><p>Wrong</p></div>
+        <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-800"><p class="text-lg font-extrabold">${a.unattempted}</p><p>Skipped</p></div>
+      </div>
+      <div class="flex gap-2">
+        <button onclick="openLeaderboard('${esc(a.testId)}')" class="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white font-bold">View Branch Rank</button>
+        <button onclick="openAttemptReview('${esc(a.id)}')" class="flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Review Solutions</button>
+      </div>
+    </div>
+  `);
+}
+
+function openLeaderboard(testId) {
+  const rows = attempts.filter(a => a.testId === testId && inMyBranch(a))
+    .sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds||99999) - (b.timeTakenSeconds||99999)));
+  openModal(`Branch Leaderboard (${myBranchName()})`, `
+    <div class="space-y-2 text-xs">
+      ${rows.map((r, i) => `
+        <div class="p-3 rounded-xl flex items-center justify-between ${r.studentId===me.id?'bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-700':'bg-slate-50 dark:bg-slate-800'}">
+          <div class="flex items-center gap-3">
+            <span class="font-extrabold w-7 ${i===0?'text-amber-500':i===1?'text-slate-400':i===2?'text-amber-700':''}">#${i+1}</span>
+            <div><p class="font-bold">${esc(r.studentName)} ${r.studentId===me.id?'(You)':''}</p><p class="text-[10px] text-slate-500">Acc ${Number(r.accuracy||0).toFixed(0)}% • ${Math.floor((r.timeTakenSeconds||0)/60)}m ${(r.timeTakenSeconds||0)%60}s</p></div>
+          </div>
+          <span class="font-extrabold text-indigo-600 dark:text-indigo-400">${r.totalMarks}/${r.maxMarks}</span>
+        </div>
+      `).join('') || `<p class="text-center text-slate-500 py-6">Be the first to attempt this test!</p>`}
+    </div>
+  `);
+}
+
+function openAttemptReview(attemptId) {
+  const a = attempts.find(x => x.id === attemptId);
+  const t = a && tests.find(x => x.id === a.testId);
+  if (!a || !t) return showToast('Test data unavailable.', 'warning');
+  openModal(`Solutions — ${t.title}`, `
+    <div class="space-y-3 text-xs">
+      ${t.questions.map((q, i) => {
+        const picked = a.answers ? a.answers[q.id || i] : undefined;
+        const ok = Number(picked) === Number(q.correctIndex);
+        return `
+          <div class="p-3 rounded-xl border ${picked===undefined?'border-slate-200 dark:border-slate-700':ok?'border-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/20':'border-rose-300 bg-rose-50/50 dark:bg-rose-950/20'} space-y-1">
+            <p class="font-bold">${i+1}. ${esc(q.text)}</p>
+            <p class="text-[11px]"><b>Correct:</b> ${esc(q.options[q.correctIndex])}</p>
+            ${picked!==undefined && !ok ? `<p class="text-[11px] text-rose-600"><b>Your Answer:</b> ${esc(q.options[picked])}</p>` : ''}
+            ${q.explanation ? `<p class="text-[11px] text-slate-600 dark:text-slate-300 pt-1">💡 ${esc(q.explanation)}</p>` : ''}
+          </div>`;
+      }).join('')}
+    </div>
+  `, 'max-w-xl');
+}
+
+function openMistakeNotebook() {
+  openModal(`Mistake Notebook (${mistakes.length})`, `
+    <div class="space-y-3 text-xs">
+      ${mistakes.map((m, i) => `
+        <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1">
+          <p class="text-[10px] text-amber-700 font-bold">${esc(m.testTitle)}</p>
+          <p class="font-bold">${esc(m.text)}</p>
+          <p class="text-emerald-700 dark:text-emerald-400"><b>Correct:</b> ${esc((m.options||[])[m.correctIndex]||'')}</p>
+          ${m.explanation ? `<p class="text-slate-600 dark:text-slate-300">💡 ${esc(m.explanation)}</p>` : ''}
+        </div>
+      `).join('') || `<p class="text-center text-slate-500 py-6">No mistakes saved yet. Great job!</p>`}
+      ${mistakes.length ? `<button onclick="mistakes=[];localStorage.removeItem(MISTAKES_KEY);closeModal();renderPortal()" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 font-bold">Clear Notebook</button>` : ''}
+    </div>
+  `, 'max-w-xl');
+}
+
+// =============================================================================
+// VIEW: PDFs, STUDY NOTES & EXPLANATION VIDEOS
+// =============================================================================
+function viewStudy() {
+  if (isExpired()) return lockedCard('Current Affairs PDFs, Notes & Videos');
+  const list = materials.filter(m => matFilter === 'all' || m.kind === matFilter);
+  return `
+    <div class="flex gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 rounded-xl">
+      ${['all','pdf','note','video'].map(k => `
+        <button onclick="matFilter='${k}';renderPortal()" class="flex-1 py-1.5 rounded-lg text-xs font-bold capitalize ${matFilter===k?'bg-indigo-600 text-white':'text-slate-500'}">${k==='all'?'All':k+'s'}</button>
+      `).join('')}
+    </div>
+    <div class="space-y-3">
+      ${list.map(m => {
+        const badge = m.kind==='video'?'bg-rose-100 text-rose-700':m.kind==='note'?'bg-amber-100 text-amber-800':'bg-sky-100 text-sky-700';
+        return `
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+            <div class="flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${badge}">${esc(m.kind)}</span>
+              <span class="text-[11px] text-slate-500">${esc(m.subject || '')} ${m.size ? '• ' + esc(m.size) : ''}</span>
+            </div>
+            <h3 class="font-bold text-sm">${esc(m.title)}</h3>
+            <p class="text-xs text-slate-500">${esc(m.description || '')}</p>
+            <div class="flex gap-2 pt-1">
+              <button onclick="openMaterialReader('${esc(m.id)}')" class="flex-1 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">${m.kind==='video'?'Watch Video':'Read Now'}</button>
+              ${m.pairedPdfUrl ? `<a href="${esc(m.pairedPdfUrl)}" target="_blank" class="px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-xs font-bold">PDF</a>` : ''}
+            </div>
+          </div>`;
+      }).join('') || `<p class="text-xs text-slate-500 text-center py-8">No materials published yet.</p>`}
+    </div>
+  `;
+}
+
+async function openMaterialReader(id) {
+  const m = materials.find(x => x.id === id);
+  if (!m) return;
+  openModal(m.title, `<div id="readerBody" class="text-xs text-center py-8 text-slate-500">Loading...</div>`, 'max-w-3xl');
+  const body = document.getElementById('readerBody');
+  let html = '';
+
+  if (m.url) {
+    html = `<iframe src="${esc(toEmbedUrl(m.url))}" class="w-full h-[65vh] rounded-xl border border-slate-200 dark:border-slate-700" allowfullscreen></iframe>`;
+  } else if (m.chunked && isCloud && db && m.chunkCount > 0) {
+    try {
+      const parts = [];
+      for (let i = 0; i < m.chunkCount; i++) {
+        const doc = await db.collection('material_chunks').doc(`${m.id}_${i}`).get();
+        if (doc.exists) parts.push(doc.data().data);
+      }
+      const dataUrl = parts.join('');
+      html = `<iframe src="${dataUrl}" class="w-full h-[65vh] rounded-xl border border-slate-200 dark:border-slate-700"></iframe>
+              <a href="${dataUrl}" download="${esc(m.title)}.pdf" class="block mt-3 py-2.5 rounded-xl bg-indigo-600 text-white font-bold text-center">Download PDF</a>`;
+    } catch (e) {
+      html = `<p class="text-rose-500">Could not load PDF chunks: ${esc(e.message)}</p>`;
+    }
+  } else {
+    html = `<div class="text-left space-y-2 p-4 rounded-xl bg-slate-50 dark:bg-slate-800">
+      <p class="font-semibold">${esc(m.description || '')}</p>
+      <ul class="list-disc pl-5 space-y-1">${(m.highlights||[]).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
+    </div>`;
+  }
+  if (m.pairedPdfUrl) {
+    html += `<div class="mt-3 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 flex items-center justify-between"><span class="font-semibold">Companion Notes PDF</span><a href="${esc(m.pairedPdfUrl)}" target="_blank" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold">Open PDF</a></div>`;
+  }
+  if (body) body.innerHTML = html;
+}
+
+// =============================================================================
+// VIEW: NOTICES
+// =============================================================================
+function viewNotices() {
+  return `
+    <h2 class="font-extrabold text-base">Notices & Alerts (${esc(myBranchName())})</h2>
+    <div class="space-y-3">
+      ${notices.map(n => `
+        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(n.type||'notice')}</span>
+            <span class="text-[10px] text-slate-400">${esc(n.date||'')}</span>
+          </div>
+          <h3 class="font-bold text-sm pt-1">${esc(n.title)}</h3>
+          <p class="text-xs text-slate-600 dark:text-slate-300">${esc(n.message)}</p>
+        </div>
+      `).join('') || `<p class="text-xs text-slate-500 text-center py-8">No notices yet.</p>`}
+    </div>
+  `;
+}
+
+// =============================================================================
+// VIEW: PROFILE, RECEIPTS, SANITIZED SEAT MAP, DESK REQUESTS & PIN UPDATE
+// =============================================================================
+function viewProfile() {
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3">
+      <div>
+        <h2 class="font-extrabold text-base">${esc(me.name)}</h2>
+        <p class="text-xs text-slate-500">+91 ${esc(me.mobile)} • ${esc(myBranchName())} • Seat ${esc(me.seatNumber || '—')}</p>
+      </div>
+      <button onclick="handleLogout()" class="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-bold">Logout</button>
+    </div>
+
+    <!-- Desk Help / Seat Request -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+      <h3 class="font-bold text-sm">Desk Help / Seat Change Request</h3>
+      <form onsubmit="submitDeskRequest(event)" class="space-y-2 text-xs">
+        <select id="reqType" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option>Seat Change</option><option>Wi-Fi Issue</option><option>Maintenance</option><option>Fee Query</option><option>Other</option>
+        </select>
+        <textarea id="reqMsg" required rows="2" placeholder="Describe your request..." class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"></textarea>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white font-bold">Send Request to Admin</button>
+      </form>
+      ${myRequests.length ? `<div class="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+        ${myRequests.slice(0, 4).map(r => `
+          <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-xs space-y-1">
+            <div class="flex justify-between"><b>${esc(r.type)}</b><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700">${esc(r.status)}</span></div>
+            <p class="text-slate-600 dark:text-slate-300">${esc(r.message)}</p>
+            ${r.adminReply ? `<p class="text-emerald-700 dark:text-emerald-400"><b>Admin:</b> ${esc(r.adminReply)}</p>` : ''}
+          </div>`).join('')}
+      </div>` : ''}
+    </div>
+
+    <!-- Own Branch Sanitized Seat Map -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-sm">Seat Map — ${esc(myBranchName())}</h3>
+        <span class="text-[10px] text-slate-400">My seat highlighted</span>
+      </div>
+      <div class="grid grid-cols-6 sm:grid-cols-9 gap-1.5">
+        ${branchSeats.map(s => {
+          const isMine = me.seatNumber === s.id;
+          const cls = isMine ? 'bg-violet-600 text-white ring-2 ring-amber-400'
+            : s.status === 'occupied' ? 'bg-slate-300 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+            : s.status === 'reserved' ? 'bg-amber-400 text-amber-950'
+            : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300';
+          return `<div class="rounded-lg py-1.5 text-center text-[10px] font-bold ${cls}">${esc(s.label)}</div>`;
+        }).join('')}
+      </div>
+    </div>
+
+    <!-- Fee Receipts -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+      <h3 class="font-bold text-sm">My Fee Receipts</h3>
+      ${receipts.map(r => `
+        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-xs">
+          <div><p class="font-bold">${esc(r.id)}</p><p class="text-[11px] text-slate-500">${fmtDate(r.date)} • ${esc(r.mode)}</p></div>
+          <span class="font-extrabold text-emerald-600 dark:text-emerald-400">${fmtINR(r.amount)}</span>
+        </div>`).join('') || `<p class="text-xs text-slate-500 py-3 text-center">No receipts yet.</p>`}
+    </div>
+
+    <!-- Update Own PIN -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+      <h3 class="font-bold text-sm">Change My Access Code (PIN)</h3>
+      <form onsubmit="updateOwnPin(event)" class="flex gap-2 text-xs">
+        <input id="newPinInput" minlength="4" maxlength="8" required placeholder="New 4-6 digit PIN" class="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
+        <button type="submit" class="px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white font-bold">Update</button>
+      </form>
+    </div>
+  `;
+}
+
+async function submitDeskRequest(ev) {
+  ev.preventDefault();
+  const req = {
+    id: uid('REQ'), branchId: me.branchId, studentId: me.id,
+    studentName: me.name, seatNumber: me.seatNumber || '—',
+    type: document.getElementById('reqType').value,
+    message: document.getElementById('reqMsg').value.trim(),
+    status: 'Pending', adminReply: '',
+    createdAt: Date.now(), updatedAt: Date.now()
+  };
+  if (isCloud && db) {
+    try { await db.collection('desk_requests').doc(req.id).set(req); }
+    catch (e) { return showToast('Request failed: ' + e.message, 'error'); }
+  } else {
+    const all = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'requests') || '[]');
+    all.unshift(req);
+    localStorage.setItem(SHARED_PREFIX + 'requests', JSON.stringify(all));
+    if (broadcast) broadcast.postMessage({ type: 'SSL_STUDENT_UPDATE', source: 'student', toast: `New request from ${me.name}!` });
+    myRequests.unshift(req);
+  }
+  showToast('Request sent to Admin ✓', 'success');
+  renderPortal();
+}
+
+async function updateOwnPin(ev) {
+  ev.preventDefault();
+  const nextPin = document.getElementById('newPinInput').value.trim();
+  if (!/^[0-9A-Za-z]{4,8}$/.test(nextPin)) return showToast('Use 4 to 8 letters/digits.', 'error');
+  if (isCloud && db) {
+    try {
+      await db.collection('students').doc(session.mobile).update({ accessCode: nextPin, pinUpdatedAt: Date.now(), updatedAt: Date.now() });
+    } catch (e) { return showToast('PIN update failed: ' + e.message, 'error'); }
+  } else {
+    const all = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]');
+    const idx = all.findIndex(s => normalizeMobile(s.mobile) === session.mobile);
+    if (idx >= 0) { all[idx].accessCode = nextPin; all[idx].pinUpdatedAt = Date.now(); localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(all)); }
+    if (broadcast) broadcast.postMessage({ type: 'SSL_STUDENT_UPDATE', source: 'student', toast: `${me.name} updated their PIN.` });
+  }
+  me.accessCode = nextPin;
+  session.accessCode = nextPin;
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  document.getElementById('newPinInput').value = '';
+  showToast('Access Code updated ✓', 'success');
+}
+
+function lockedCard(featureName) {
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 rounded-3xl p-8 text-center space-y-3">
+      <div class="w-14 h-14 mx-auto rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 flex items-center justify-center"><i data-lucide="lock" class="w-7 h-7"></i></div>
+      <h3 class="font-extrabold text-base">${esc(featureName)} Locked</h3>
+      <p class="text-xs text-slate-500 max-w-xs mx-auto">Your membership expired on ${fmtDate(me.membershipExpiry)}. Renew now to unlock instant access.</p>
+      <button onclick="whatsappAdminRenewal()" class="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Renew via WhatsApp</button>
+    </div>`;
+}
+
+// Modal Engine
+function openModal(title, html, size = 'max-w-lg') {
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4" onclick="if(event.target===this)closeModal()">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full ${size} max-h-[90vh] flex flex-col animate-in">
+        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h3 class="font-bold text-sm truncate pr-2">${esc(title)}</h3>
+          <button onclick="closeModal()" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <div class="p-4 overflow-y-auto flex-1">${html}</div>
+      </div>
+    </div>`;
+  lucide.createIcons();
+}
+function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
+
+// =============================================================================
+// BOOT
+// =============================================================================
+if (localStorage.getItem(THEME_KEY) === '1') document.documentElement.classList.add('dark');
+initFirebase();
+lucide.createIcons();
+restoreSession();
+</script>
+</body>
+</html>
