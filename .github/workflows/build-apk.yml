@@ -78,29 +78,40 @@ jobs:
             exit 1
           fi
 
-          if [ ! -s "$KS_PATH" ]; then
+          KS_BYTES=$(wc -c < "$KS_PATH")
+          echo "Decoded keystore size: ${KS_BYTES} bytes"
+          if [ "$KS_BYTES" -le 0 ]; then
             echo "::error::Decoded keystore file is empty."
             rm -f "$KS_PATH"
             exit 1
           fi
 
-          if ! keytool -list -keystore "$KS_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null 2>&1; then
-            echo "::error::keytool validation failed! Verify ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
+          # Trim accidental leading/trailing whitespace & CR/LF (e.g. pasted trailing space in alias)
+          CLEAN_ALIAS="$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          CLEAN_STORE_PASS="$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')"
+          CLEAN_KEY_PASS="$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')"
+          echo "::add-mask::${CLEAN_ALIAS}"
+          echo "::add-mask::${CLEAN_STORE_PASS}"
+          echo "::add-mask::${CLEAN_KEY_PASS}"
+
+          if ! KT_ERR=$(keytool -list -keystore "$KS_PATH" -storepass "$CLEAN_STORE_PASS" -alias "$CLEAN_ALIAS" 2>&1 >/dev/null); then
+            echo "::error::keytool validation failed: ${KT_ERR}"
+            echo "::error::Verify ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
             rm -f "$KS_PATH"
             exit 1
           fi
 
+          # Export clean values via GITHUB_ENV (step-level env overrides omitted below so these take effect)
           echo "ANDROID_KEYSTORE_PATH=${KS_PATH}" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=${CLEAN_ALIAS}" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=${CLEAN_STORE_PASS}" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=${CLEAN_KEY_PASS}" >> "$GITHUB_ENV"
           echo "Release keystore decoded and verified successfully."
 
       # ------------------------------------------------------------------
       # 1. Build Super Study Admin APK (com.superstudylibrary.admin)
       # ------------------------------------------------------------------
       - name: Build Super Study Admin Release APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           rm -rf android
@@ -120,10 +131,6 @@ jobs:
       # 2. Build Super Study Student APK (com.superstudylibrary.student)
       # ------------------------------------------------------------------
       - name: Build Super Study Student Release APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           rm -rf android
