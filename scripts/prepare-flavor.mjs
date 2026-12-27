@@ -38,8 +38,22 @@ for (const req of [cfg.entryHtml, cfg.manifest, cfg.capConfig, 'icons']) {
 fs.rmSync(wwwDir, { recursive: true, force: true });
 fs.mkdirSync(wwwDir, { recursive: true });
 
-// Copy entry HTML as www/index.html
-fs.copyFileSync(path.join(root, cfg.entryHtml), path.join(wwwDir, 'index.html'));
+// Copy entry HTML as www/index.html and inject CI build version when available
+const targetHtmlPath = path.join(wwwDir, 'index.html');
+let htmlContent = fs.readFileSync(path.join(root, cfg.entryHtml), 'utf8');
+const buildVersionName = (process.env.APP_VERSION_NAME || '').trim();
+if (buildVersionName) {
+  const safeVersion = buildVersionName.startsWith('v') ? buildVersionName : `v${buildVersionName}`;
+  const marker = "const APP_VERSION = 'Web'; // __SSL_APP_VERSION__";
+  if (!htmlContent.includes(marker)) {
+    console.warn(`Warning: APP_VERSION marker not found in ${cfg.entryHtml}; skipping version injection.`);
+  } else {
+    const escapedVer = safeVersion.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    htmlContent = htmlContent.replace(marker, `const APP_VERSION = '${escapedVer}'; // __SSL_APP_VERSION__`);
+    console.log(`Injected APP_VERSION=${safeVersion} into www/index.html`);
+  }
+}
+fs.writeFileSync(targetHtmlPath, htmlContent, 'utf8');
 // Copy flavor manifest and icons directory
 fs.copyFileSync(path.join(root, cfg.manifest), path.join(wwwDir, cfg.manifest));
 fs.cpSync(path.join(root, 'icons'), path.join(wwwDir, 'icons'), { recursive: true });

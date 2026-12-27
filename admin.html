@@ -104,6 +104,7 @@
           <span>Student</span>
         </button>
       </div>
+      <p id="sidebarVersionBadge" class="text-[10px] font-semibold text-center text-slate-400 pt-0.5">SSL Admin • Web</p>
     </div>
   </aside>
 
@@ -188,28 +189,54 @@ function nowISTString() {
   }).format(new Date());
 }
 
+const APP_VERSION = 'Web'; // __SSL_APP_VERSION__
+const DEMO_CLEARED_KEY = 'ssl_demo_cleared_v1';
+
 function addDays(dateStr, days) {
-  const d = new Date((dateStr || todayIST()) + 'T00:00:00');
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
+  const base = (dateStr || todayIST()).slice(0, 10);
+  const [y, m, d] = base.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + Number(days || 0)));
+  return dt.toISOString().slice(0, 10);
 }
 
+// Exact same-date calendar month addition with safe month-end clamping
+// e.g. 31 Jan + 1m -> 28 Feb (29 Feb in leap year), 15 Jan + 3m -> 15 Apr
 function addMonths(dateStr, months) {
-  const d = new Date((dateStr || todayIST()) + 'T00:00:00');
-  d.setMonth(d.getMonth() + Number(months || 1));
-  return d.toISOString().slice(0, 10);
+  const base = (dateStr || todayIST()).slice(0, 10);
+  const parts = base.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return todayIST();
+  const [y, m, d] = parts;
+  const totalMonths = (m - 1) + Math.trunc(Number(months || 0));
+  const targetYear = y + Math.floor(totalMonths / 12);
+  const targetMonth0 = ((totalMonths % 12) + 12) % 12;
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth0 + 1, 0)).getUTCDate();
+  const targetDay = Math.min(d, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth0 + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
+function diffDaysIST(startStr, endStr) {
+  if (!startStr || !endStr) return 0;
+  const [y1, m1, d1] = startStr.slice(0, 10).split('-').map(Number);
+  const [y2, m2, d2] = endStr.slice(0, 10).split('-').map(Number);
+  const t1 = Date.UTC(y1, m1 - 1, d1);
+  const t2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.max(0, Math.round((t2 - t1) / 86400000));
 }
 
 function calcRemainingDays(expiryStr) {
   if (!expiryStr) return 0;
-  const today = new Date(todayIST() + 'T00:00:00');
-  const expiry = new Date(expiryStr + 'T00:00:00');
-  return Math.ceil((expiry.getTime() - today.getTime()) / 86400000);
+  const [y1, m1, d1] = todayIST().slice(0, 10).split('-').map(Number);
+  const [y2, m2, d2] = expiryStr.slice(0, 10).split('-').map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
 }
 
 function getMembershipInfo(student) {
   if (!student.isActiveAccount) {
     return { code: 'disabled', label: 'Disabled', days: 0, badge: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300' };
+  }
+  if (student.isPaused && student.pausedAt) {
+    const pDays = diffDaysIST(student.pausedAt, todayIST());
+    return { code: 'paused', label: `Paused (${pDays}d)`, days: calcRemainingDays(student.membershipExpiry), badge: 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300' };
   }
   const days = calcRemainingDays(student.membershipExpiry);
   if (days < 0) return { code: 'expired', label: `Expired (${Math.abs(days)}d ago)`, days, badge: 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300' };
@@ -546,7 +573,9 @@ function buildDefaultState() {
       studentAppUrl: window.location.href.replace(/admin\.html.*$/i, 'student.html').replace(/#.*$/, ''),
       darkMode: false,
       lastSyncAt: null,
-      whatsappCredits: { total: 50, used: 0 }
+      whatsappCredits: { total: 50, used: 0 },
+      multiMonthDiscounts: { 1: 0, 2: 0, 3: 200, 4: 250, 6: 500, 12: 1200 },
+      demoCleared: false
     },
     branches: stamp(branches),
     seats: stamp(seats),
@@ -561,6 +590,24 @@ function buildDefaultState() {
     deskRequests: stamp(deskRequests),
     banners: stamp(banners)
   };
+}
+
+// Known sample/demo record IDs so "Clear Demo Data" removes only sample items without touching real data
+const DEMO_IDS = {
+  students: new Set(['LIB-2026-001','LIB-2026-002','LIB-2026-003','LIB-2026-004','LIB-2026-005','LIB-2026-006','LIB-2026-007']),
+  receipts: new Set(['RCP-2026-8801','RCP-2026-8802','RCP-2026-8803','RCP-2026-8804','RCP-2026-8805']),
+  expenses: new Set(['EXP-101','EXP-102','EXP-103']),
+  enquiries: new Set(['ENQ-01','ENQ-02']),
+  deskRequests: new Set(['REQ-DEMO-1']),
+  banners: new Set(['BAN-DEMO-1','BAN-DEMO-2']),
+  notices: new Set(['NOTIF-1','NOTIF-2','NOTIF-3']),
+  testAttempts: new Set(['ATT-2026-901'])
+};
+
+function getDefaultDiscountForMonths(months) {
+  const m = Number(months || 1);
+  const map = (state && state.settings && state.settings.multiMonthDiscounts) || { 1: 0, 2: 0, 3: 200, 4: 250, 6: 500, 12: 1200 };
+  return Math.max(0, Number(map[m] || 0));
 }
 
 // =============================================================================
@@ -634,7 +681,10 @@ async function restoreLastSyncBackup() {
     if (!raw) return showToast('Backup payload could not be found.', 'error');
     const parsed = JSON.parse(raw);
     const def = buildDefaultState();
-    state = normalizeState({ ...def, ...parsed, settings: { ...def.settings, ...(parsed.settings || {}) } });
+    state = normalizeState({
+      ...parsed,
+      settings: { ...def.settings, ...(parsed.settings || {}), multiMonthDiscounts: { ...def.settings.multiMonthDiscounts, ...((parsed.settings || {}).multiMonthDiscounts || {}) } }
+    });
     saveLocalState();
     render();
     if (document.getElementById('cloudModalContent')) openCloudModal();
@@ -660,24 +710,51 @@ let studentStatusFilter = 'all';
 let materialKindFilter = 'all';
 let leaderboardTestFilter = 'ALL';
 let requestStatusFilter = 'Pending';
+let ledgerMonthFilter = todayIST().slice(0, 7); // Default: Current Month (YYYY-MM), or 'ALL'
 let chartRevenue = null;
 let chartOccupancy = null;
 
 function loadState() {
+  const demoCleared = localStorage.getItem(DEMO_CLEARED_KEY) === '1';
+  const def = buildDefaultState();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      const def = buildDefaultState();
+      const mergedSettings = {
+        ...def.settings,
+        ...(parsed.settings || {}),
+        multiMonthDiscounts: { ...def.settings.multiMonthDiscounts, ...((parsed.settings || {}).multiMonthDiscounts || {}) },
+        demoCleared: !!(demoCleared || (parsed.settings && parsed.settings.demoCleared))
+      };
+      // Never re-seed demo arrays if saved state already contains them (even when empty!)
       return normalizeState({
-        ...def,
-        ...parsed,
-        banners: Array.isArray(parsed.banners) ? parsed.banners : def.banners,
-        settings: { ...def.settings, ...(parsed.settings || {}) }
+        settings: mergedSettings,
+        branches: Array.isArray(parsed.branches) ? parsed.branches : def.branches,
+        seats: Array.isArray(parsed.seats) ? parsed.seats : def.seats,
+        students: Array.isArray(parsed.students) ? parsed.students : (mergedSettings.demoCleared ? [] : def.students),
+        receipts: Array.isArray(parsed.receipts) ? parsed.receipts : (mergedSettings.demoCleared ? [] : def.receipts),
+        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : (mergedSettings.demoCleared ? [] : def.expenses),
+        enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : (mergedSettings.demoCleared ? [] : def.enquiries),
+        tests: Array.isArray(parsed.tests) ? parsed.tests : (mergedSettings.demoCleared ? [] : def.tests),
+        testAttempts: Array.isArray(parsed.testAttempts) ? parsed.testAttempts : (mergedSettings.demoCleared ? [] : def.testAttempts),
+        materials: Array.isArray(parsed.materials) ? parsed.materials : (mergedSettings.demoCleared ? [] : def.materials),
+        notices: Array.isArray(parsed.notices) ? parsed.notices : (mergedSettings.demoCleared ? [] : def.notices),
+        deskRequests: Array.isArray(parsed.deskRequests) ? parsed.deskRequests : (mergedSettings.demoCleared ? [] : def.deskRequests),
+        banners: Array.isArray(parsed.banners) ? parsed.banners : (mergedSettings.demoCleared ? [] : def.banners)
       });
     }
   } catch (e) { console.warn('Failed reading local state:', e); }
-  return normalizeState(buildDefaultState());
+
+  if (demoCleared) {
+    return normalizeState({
+      ...def,
+      settings: { ...def.settings, demoCleared: true },
+      students: [], receipts: [], expenses: [], enquiries: [],
+      testAttempts: [], notices: [], deskRequests: [], banners: []
+    });
+  }
+  return normalizeState(def);
 }
 
 function saveLocalState() {
@@ -1276,6 +1353,60 @@ function render() {
 // =============================================================================
 // VIEW 1: OVERVIEW DASHBOARD (with Chart.js + Expiring Soon Next 5 Days Alert)
 // =============================================================================
+function renderPendingDuesCardHTML() {
+  const dues = byExactBranch(state.students)
+    .filter(s => Number(s.dueAmount || 0) > 0)
+    .sort((a, b) => (a.dueDate || '9999-12-31').localeCompare(b.dueDate || '9999-12-31'));
+  const totalDue = dues.reduce((sum, s) => sum + Number(s.dueAmount || 0), 0);
+
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/70 rounded-2xl p-4 sm:p-5 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+            <i data-lucide="wallet-cards" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-extrabold text-sm flex items-center gap-2">Pending Dues <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">${dues.length}</span></h3>
+            <p class="text-xs text-slate-500">Total Pending Balance: <b class="text-rose-600 dark:text-rose-400">${fmtINR(totalDue)}</b></p>
+          </div>
+        </div>
+        ${dues.length ? `<span class="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300">${fmtINR(totalDue)} Due</span>` : ''}
+      </div>
+      ${dues.length === 0 ? `<p class="text-xs text-emerald-600 dark:text-emerald-400 font-semibold py-4 text-center bg-emerald-50/50 dark:bg-emerald-950/20 rounded-xl">No pending fee dues right now! 🎉</p>` : `
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800">
+              <tr><th class="py-2 pr-3">Student</th><th class="py-2 pr-3">Branch / Seat</th><th class="py-2 pr-3">Due Balance</th><th class="py-2 pr-3">Due Date</th><th class="py-2 text-right">Actions</th></tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+              ${dues.map(s => `
+                <tr>
+                  <td class="py-2.5 pr-3">
+                    <p class="font-bold">${esc(s.name)}</p>
+                    <p class="text-[11px] text-slate-500 font-mono">${esc(normalizeMobile(s.mobile))}</p>
+                  </td>
+                  <td class="py-2.5 pr-3">
+                    <p class="font-semibold">${esc(branchName(s.branchId))}</p>
+                    <p class="text-[11px] text-slate-500 font-mono">Seat ${esc(s.seatNumber || '—')}</p>
+                  </td>
+                  <td class="py-2.5 pr-3 font-extrabold text-rose-600 dark:text-rose-400 whitespace-nowrap">${fmtINR(s.dueAmount)}</td>
+                  <td class="py-2.5 pr-3 whitespace-nowrap">${s.dueDate ? fmtDate(s.dueDate) : '<span class="text-slate-400">Not set</span>'}</td>
+                  <td class="py-2.5 text-right whitespace-nowrap space-x-1">
+                    <button onclick="openCollectDueModal('${esc(s.id)}')" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Collect Due</button>
+                    <button onclick="sendWhatsAppDueReminder('${esc(s.id)}')" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold">
+                      <i data-lucide="message-circle" class="w-3.5 h-3.5"></i><span>Remind</span>
+                    </button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      `}
+    </div>`;
+}
+
 function viewOverview() {
   const studs = byExactBranch(state.students);
   const seats = byExactBranch(state.seats);
@@ -1286,12 +1417,12 @@ function viewOverview() {
   const today = todayIST();
   const activeCount = studs.filter(s => getMembershipInfo(s).code === 'active').length;
   const expiringSoon5 = studs.filter(s => {
-    if (s.isActiveAccount === false) return false;
+    if (s.isActiveAccount === false || s.isPaused) return false;
     const d = calcRemainingDays(s.membershipExpiry);
     return d >= 0 && d <= 5;
   });
   const expiredList = studs.filter(s => {
-    if (s.isActiveAccount === false) return false;
+    if (s.isActiveAccount === false || s.isPaused) return false;
     return calcRemainingDays(s.membershipExpiry) < 0;
   });
   const occupiedCount = seats.filter(s => s.status === 'occupied').length;
@@ -1299,6 +1430,7 @@ function viewOverview() {
   const todayRevenue = rcps.filter(r => r.date === today).reduce((a, b) => a + Number(b.amount || 0), 0);
   const totalExpense = exps.reduce((a, b) => a + Number(b.amount || 0), 0);
   const netProfit = totalRevenue - totalExpense;
+  const totalDue = studs.reduce((a, s) => a + Number(s.dueAmount || 0), 0);
   const occPct = seats.length ? Math.round((occupiedCount / seats.length) * 100) : 0;
 
   const urgent = [...expiredList, ...expiringSoon5].sort((a, b) => calcRemainingDays(a.membershipExpiry) - calcRemainingDays(b.membershipExpiry));
@@ -1307,7 +1439,7 @@ function viewOverview() {
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
       ${kpiCard('Total Students', studs.length, `${activeCount} active • ${expiredList.length} expired`, 'users', 'indigo')}
       ${kpiCard('Seat Occupancy', `${occupiedCount}/${seats.length}`, `${occPct}% filled right now`, 'armchair', 'emerald')}
-      ${kpiCard('Total Revenue', fmtINR(totalRevenue), `Today: ${fmtINR(todayRevenue)}`, 'indian-rupee', 'violet')}
+      ${kpiCard('Total Revenue', fmtINR(totalRevenue), `Today: ${fmtINR(todayRevenue)} • Due: ${fmtINR(totalDue)}`, 'indian-rupee', 'violet')}
       ${kpiCard('Net Profit', fmtINR(netProfit), `Expenses: ${fmtINR(totalExpense)}`, 'trending-up', netProfit >= 0 ? 'emerald' : 'rose')}
     </div>
 
@@ -1368,6 +1500,9 @@ function viewOverview() {
         </div>
       `}
     </div>
+
+    <!-- PENDING DUES ALERT CARD -->
+    ${renderPendingDuesCardHTML()}
 
     <div class="grid lg:grid-cols-3 gap-4">
       <div class="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
@@ -1523,7 +1658,7 @@ function renderStudentsTableOnly() {
     const info = getMembershipInfo(s);
     if (studentStatusFilter !== 'all' && info.code !== studentStatusFilter) return false;
     if (!q) return true;
-    return [s.name, s.mobile, s.seatNumber, s.id, s.targetExam, s.accessCode].some(v => String(v || '').toLowerCase().includes(q));
+    return [s.name, s.mobile, s.seatNumber, s.id, s.targetExam, s.accessCode, s.address].some(v => String(v || '').toLowerCase().includes(q));
   });
   const wrap = document.getElementById('studentsTableWrap');
   if (wrap) { wrap.innerHTML = renderStudentsTableHTML(list); lucide.createIcons(); }
@@ -1551,9 +1686,12 @@ function renderStudentsTableHTML(list) {
                 <td class="px-4 py-3">
                   <div class="flex items-center gap-2.5">
                     <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white font-bold flex items-center justify-center shrink-0">${esc((s.name||'?')[0].toUpperCase())}</div>
-                    <div>
-                      <p class="font-bold flex items-center gap-1.5">${esc(s.name)} ${s.isVip ? '<span class="px-1.5 py-0.5 text-[9px] rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 font-bold">VIP</span>' : ''}</p>
-                      <p class="text-[11px] text-slate-500">${esc(s.id)} • ${esc(s.targetExam || 'General')}</p>
+                    <div class="min-w-0">
+                      <button onclick="openStudentDetailsModal('${esc(s.id)}')" class="font-bold flex items-center gap-1.5 hover:text-indigo-600 dark:hover:text-indigo-400 text-left">
+                        <span>${esc(s.name)}</span>
+                        ${s.isVip ? '<span class="px-1.5 py-0.5 text-[9px] rounded bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 font-bold">VIP</span>' : ''}
+                      </button>
+                      <p class="text-[11px] text-slate-500 truncate max-w-[200px]">${esc(s.id)} • ${esc(s.address || s.targetExam || 'No address')}</p>
                     </div>
                   </div>
                 </td>
@@ -1570,10 +1708,11 @@ function renderStudentsTableHTML(list) {
                 </td>
                 <td class="px-4 py-3">
                   <span class="px-2 py-0.5 rounded-full font-semibold ${info.badge}">${esc(info.label)}</span>
-                  <p class="text-[11px] text-slate-500 mt-1">Exp: ${fmtDate(s.membershipExpiry)} ${s.dueAmount > 0 ? `• <span class="text-rose-600 font-semibold">Due ${fmtINR(s.dueAmount)}</span>` : ''}</p>
+                  <p class="text-[11px] text-slate-500 mt-1">Exp: ${fmtDate(s.membershipExpiry)} ${Number(s.dueAmount||0) > 0 ? `• <button onclick="openCollectDueModal('${esc(s.id)}')" class="text-rose-600 font-bold underline">Due ${fmtINR(s.dueAmount)}</button>` : ''}</p>
                 </td>
                 <td class="px-4 py-3 text-right whitespace-nowrap">
                   <div class="inline-flex items-center gap-1">
+                    <button onclick="openStudentDetailsModal('${esc(s.id)}')" title="Details, Change Seat & Pause" class="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200"><i data-lucide="eye" class="w-3.5 h-3.5"></i></button>
                     <button onclick="shareStudentAccessWhatsApp('${esc(s.id)}')" title="Share Student App & Access Code (WhatsApp)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1">
                       <i data-lucide="message-circle" class="w-3.5 h-3.5"></i><span class="hidden xl:inline">Share Code</span>
                     </button>
@@ -1588,6 +1727,163 @@ function renderStudentsTableHTML(list) {
       </table>
     </div>
   `;
+}
+
+function sendWhatsAppDueReminder(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const mobile = normalizeMobile(s.mobile);
+  if (mobile.length !== 10) return showToast('Invalid 10-digit mobile number.', 'error');
+  const msg =
+    `🙏 Namaste *${s.name}*,\n\n` +
+    `This is a polite pending fee reminder from *${state.settings.libraryName}*.\n` +
+    `📍 Branch: *${branchName(s.branchId)}*\n` +
+    `🪑 Seat No.: *${s.seatNumber || 'Not Allotted'}*\n` +
+    `💰 Pending Due Balance: *${fmtINR(s.dueAmount)}*\n` +
+    `${s.dueDate ? `📅 Due / Promise Date: *${fmtDate(s.dueDate)}*\n` : ''}\n` +
+    `Kindly clear the pending fee balance at your earliest convenience. Thank you!`;
+  window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(msg)}`, '_blank');
+}
+
+function openStudentDetailsModal(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const info = getMembershipInfo(s);
+  const rcps = activeOnly(state.receipts).filter(r => r.studentId === s.id).sort((a, b) => (b.date||'').localeCompare(a.date||''));
+  const branchAvailSeats = activeOnly(state.seats).filter(st => st.branchId === s.branchId && (st.status === 'available' || st.id === s.seatNumber));
+
+  openModal(`Student Details — ${s.name}`, `
+    <div class="space-y-4 text-xs">
+      <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-base font-extrabold">${esc(s.name)}</p>
+            <p class="text-[11px] text-slate-500">${esc(s.id)} • +91 ${esc(normalizeMobile(s.mobile))} • PIN: <span class="font-mono font-bold text-indigo-600 dark:text-indigo-400">${esc(s.accessCode || '—')}</span></p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full font-bold ${info.badge}">${esc(info.label)}</span>
+        </div>
+        <div class="grid sm:grid-cols-2 gap-1.5 pt-2 border-t border-slate-200 dark:border-slate-700">
+          <p><b>Branch:</b> ${esc(branchName(s.branchId))}</p>
+          <p><b>Seat / Shift:</b> <span class="font-mono font-bold">${esc(s.seatNumber || 'None')}</span> • ${esc(s.planType || 'Full Day')}</p>
+          <p><b>Start → Expiry:</b> ${fmtDate(s.membershipStart)} → ${fmtDate(s.membershipExpiry)}</p>
+          <p><b>Monthly Fee:</b> ${fmtINR(s.monthlyFee)} ${Number(s.dueAmount||0)>0 ? `• <span class="text-rose-600 font-bold">Due ${fmtINR(s.dueAmount)}</span>` : '• <span class="text-emerald-600 font-bold">Paid</span>'}</p>
+          ${s.dueDate && Number(s.dueAmount||0)>0 ? `<p><b>Due / Promise Date:</b> ${fmtDate(s.dueDate)}</p>` : ''}
+          ${s.isPaused ? `<p class="text-sky-600 font-bold"><b>Paused Since:</b> ${fmtDate(s.pausedAt)} (${diffDaysIST(s.pausedAt, todayIST())} day(s))</p>` : ''}
+          <p class="sm:col-span-2"><b>Address:</b> ${esc(s.address || 'Not provided')}</p>
+          ${s.targetExam ? `<p class="sm:col-span-2"><b>Target Exam:</b> ${esc(s.targetExam)}</p>` : ''}
+        </div>
+      </div>
+
+      <!-- Change Seat / Shift -->
+      <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5">
+        <p class="font-bold flex items-center gap-1.5"><i data-lucide="armchair" class="w-4 h-4 text-indigo-500"></i> Change Seat / Shift</p>
+        <div class="grid grid-cols-2 gap-2">
+          <select id="sdNewSeat" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="">No Seat (Release)</option>
+            ${branchAvailSeats.map(st => `<option value="${esc(st.id)}" ${st.id===s.seatNumber?'selected':''}>${esc(st.id)} ${st.id===s.seatNumber?'(Current)':'(Free)'}</option>`).join('')}
+          </select>
+          <select id="sdNewShift" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            ${['Full Day','Morning','Afternoon','Evening'].map(p => `<option ${s.planType===p?'selected':''}>${p}</option>`).join('')}
+          </select>
+        </div>
+        <button onclick="applyQuickSeatShiftChange('${esc(s.id)}')" class="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Update Seat & Shift</button>
+      </div>
+
+      <!-- Pause / Resume Membership -->
+      <div class="p-3.5 rounded-xl border ${s.isPaused ? 'border-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/20' : 'border-sky-200 bg-sky-50/50 dark:bg-sky-950/20'} flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p class="font-bold">${s.isPaused ? 'Membership Currently Paused' : 'Pause Membership'}</p>
+          <p class="text-[11px] text-slate-500">${s.isPaused ? `Paused on ${fmtDate(s.pausedAt)}. Resuming adds +${diffDaysIST(s.pausedAt, todayIST())} day(s) to expiry.` : 'Temporarily freeze days if student is travelling.'}</p>
+        </div>
+        <button onclick="togglePauseMembership('${esc(s.id)}')" class="px-3.5 py-2 rounded-lg font-bold text-white ${s.isPaused ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-sky-600 hover:bg-sky-700'}">
+          ${s.isPaused ? '▶ Resume & Extend' : '⏸ Pause'}
+        </button>
+      </div>
+
+      <!-- Quick Action Row -->
+      <div class="flex flex-wrap gap-2">
+        ${Number(s.dueAmount||0) > 0 ? `<button onclick="openCollectDueModal('${esc(s.id)}')" class="flex-1 py-2 rounded-lg bg-rose-600 text-white font-bold">Collect Due (${fmtINR(s.dueAmount)})</button>` : ''}
+        <button onclick="openPaymentModal('${esc(s.id)}')" class="flex-1 py-2 rounded-lg bg-emerald-600 text-white font-bold">Renew / Fee</button>
+        <button onclick="openStudentModal('${esc(s.id)}')" class="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold">Edit</button>
+      </div>
+
+      ${rcps.length ? `
+        <div class="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-700">
+          <p class="font-bold">Recent Receipts (${rcps.length})</p>
+          ${rcps.slice(0, 4).map(r => `
+            <div class="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-slate-800">
+              <span>${esc(r.id)} • ${fmtDate(r.date)} • ${esc(r.mode)}</span>
+              <span class="font-extrabold text-emerald-600">${fmtINR(r.amount)}</span>
+            </div>
+          `).join('')}
+        </div>` : ''}
+    </div>
+  `, 'max-w-xl');
+}
+
+function applyQuickSeatShiftChange(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const newSeatId = document.getElementById('sdNewSeat').value;
+  const newShift = document.getElementById('sdNewShift').value;
+  const now = Date.now();
+
+  if (newSeatId && newSeatId !== s.seatNumber) {
+    const targetSeat = state.seats.find(x => x.id === newSeatId && !x.isDeleted);
+    if (!targetSeat || (targetSeat.status === 'occupied' && targetSeat.studentId && targetSeat.studentId !== s.id)) {
+      return showToast('Selected seat is no longer available!', 'error');
+    }
+  }
+
+  if (s.seatNumber && s.seatNumber !== newSeatId) {
+    const oldSeat = state.seats.find(x => x.id === s.seatNumber);
+    if (oldSeat) { oldSeat.status = 'available'; oldSeat.studentId = null; oldSeat.updatedAt = now; CloudBridge.pushSeat(oldSeat); }
+  }
+  if (newSeatId) {
+    const newSeat = state.seats.find(x => x.id === newSeatId);
+    if (newSeat) { newSeat.status = 'occupied'; newSeat.studentId = s.id; newSeat.shift = newShift; newSeat.updatedAt = now; CloudBridge.pushSeat(newSeat); }
+  }
+
+  s.seatNumber = newSeatId;
+  s.planType = newShift;
+  s.updatedAt = now;
+  saveLocalState();
+  CloudBridge.pushStudent(s);
+  render();
+  openStudentDetailsModal(s.id);
+  showToast(`Seat / shift updated for ${s.name} ✓`);
+}
+
+function togglePauseMembership(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const now = Date.now();
+  const today = todayIST();
+
+  if (!s.isPaused) {
+    s.isPaused = true;
+    s.pausedAt = today;
+    s.updatedAt = now;
+    saveLocalState();
+    CloudBridge.pushStudent(s);
+    render();
+    openStudentDetailsModal(s.id);
+    showToast(`Paused ${s.name}'s membership from ${fmtDate(today)}.`);
+  } else {
+    const pausedDays = diffDaysIST(s.pausedAt || today, today);
+    if (pausedDays > 0) {
+      s.membershipExpiry = addDays(s.membershipExpiry || today, pausedDays);
+    }
+    s.totalPausedDays = Number(s.totalPausedDays || 0) + pausedDays;
+    s.isPaused = false;
+    s.pausedAt = null;
+    s.updatedAt = now;
+    saveLocalState();
+    CloudBridge.pushStudent(s);
+    render();
+    openStudentDetailsModal(s.id);
+    showToast(`Resumed! Extended expiry by +${pausedDays} day${pausedDays===1?'':'s'} to ${fmtDate(s.membershipExpiry)} ✓`);
+  }
 }
 
 function regenerateStudentCode(studentId) {
@@ -1738,46 +2034,105 @@ function addSeatToBranch(branchId) {
 // =============================================================================
 // VIEW 4: FEES, RECEIPTS, EXPENSES & ENQUIRIES (Admin-Only Finances)
 // =============================================================================
+function formatMonthLabel(ym) {
+  if (!ym || ym === 'ALL') return 'All Time';
+  const [y, m] = ym.split('-').map(Number);
+  if (!y || !m) return ym;
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+
+function getLedgerMonthOptions() {
+  const set = new Set();
+  const cur = todayIST().slice(0, 7);
+  set.add(cur);
+  // Always offer the last 12 months for quick switching
+  const [cy, cm] = cur.split('-').map(Number);
+  for (let i = 0; i < 12; i++) {
+    const dt = new Date(Date.UTC(cy, cm - 1 - i, 1));
+    set.add(dt.toISOString().slice(0, 7));
+  }
+  activeOnly(state.receipts).forEach(r => { if (r.date && r.date.length >= 7) set.add(r.date.slice(0, 7)); });
+  activeOnly(state.expenses).forEach(x => { if (x.date && x.date.length >= 7) set.add(x.date.slice(0, 7)); });
+  return Array.from(set).sort().reverse();
+}
+
+function setLedgerMonthFilter(val) {
+  ledgerMonthFilter = val || 'ALL';
+  render();
+}
+
 function viewFees() {
-  const rcps = byExactBranch(state.receipts);
-  const exps = byExactBranch(state.expenses);
+  const monthFilter = ledgerMonthFilter || todayIST().slice(0, 7);
+  const inMonth = (item) => monthFilter === 'ALL' || (item.date || '').slice(0, 7) === monthFilter;
+  const rcps = byExactBranch(state.receipts).filter(inMonth);
+  const exps = byExactBranch(state.expenses).filter(inMonth);
   const enqs = byExactBranch(state.enquiries);
   const rev = rcps.reduce((a, b) => a + Number(b.amount || 0), 0);
   const exp = exps.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const totalDue = byExactBranch(state.students).reduce((a, s) => a + Number(s.dueAmount || 0), 0);
+  const monthOpts = getLedgerMonthOptions();
+  const periodLabel = monthFilter === 'ALL' ? 'All Time' : formatMonthLabel(monthFilter);
 
   return `
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-      ${kpiCard('Fee Collection', fmtINR(rev), `${rcps.length} verified receipts`, 'indian-rupee', 'emerald')}
-      ${kpiCard('Operating Expenses', fmtINR(exp), 'Admin-only private ledger', 'wallet', 'rose')}
-      ${kpiCard('Net Balance', fmtINR(rev - exp), 'Collection minus expenses', 'trending-up', (rev - exp) >= 0 ? 'indigo' : 'rose')}
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h3 class="font-extrabold text-sm">Month-Wise Ledger</h3>
+        <p class="text-[11px] text-slate-500">Showing receipts, expenses & net balance for <b>${esc(periodLabel)}</b></p>
+      </div>
+      <div class="flex items-center gap-2">
+        <label for="ledgerMonthSel" class="text-xs font-bold text-slate-500">Period:</label>
+        <select id="ledgerMonthSel" onchange="setLedgerMonthFilter(this.value)" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold">
+          <option value="ALL" ${monthFilter==='ALL'?'selected':''}>All Time</option>
+          ${monthOpts.map(m => `<option value="${esc(m)}" ${monthFilter===m?'selected':''}>${esc(formatMonthLabel(m))}</option>`).join('')}
+        </select>
+      </div>
     </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-4 gap-4">
+      ${kpiCard(`Fee Collection (${periodLabel})`, fmtINR(rev), `${rcps.length} verified receipt${rcps.length===1?'':'s'}`, 'indian-rupee', 'emerald')}
+      ${kpiCard(`Expenses (${periodLabel})`, fmtINR(exp), 'Admin-only private ledger', 'wallet', 'rose')}
+      ${kpiCard(`Net Balance (${periodLabel})`, fmtINR(rev - exp), 'Collection minus expenses', 'trending-up', (rev - exp) >= 0 ? 'indigo' : 'rose')}
+      ${kpiCard('Pending Dues', fmtINR(totalDue), `${byExactBranch(state.students).filter(s => Number(s.dueAmount||0)>0).length} student(s) with due`, 'clock', totalDue > 0 ? 'amber' : 'emerald')}
+    </div>
+
+    ${renderPendingDuesCardHTML()}
 
     <div class="grid lg:grid-cols-2 gap-4">
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
         <div class="flex items-center justify-between mb-3">
-          <h3 class="font-bold text-sm">Fee Receipts</h3>
+          <h3 class="font-bold text-sm">Fee Receipts (${rcps.length})</h3>
           <button onclick="openPaymentModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">+ Record Fee</button>
         </div>
         <div class="space-y-2 max-h-96 overflow-y-auto no-scrollbar">
-          ${rcps.map(r => `
+          ${rcps.map(r => {
+            const months = Number(r.durationMonths || r.months || 0);
+            const disc = Number(r.discount || 0);
+            const dueAfter = Number(r.dueBalanceAfter || 0);
+            return `
             <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <p class="font-bold text-xs truncate">${esc(r.studentName)} <span class="font-mono text-slate-400">(${esc(r.seatNumber || '—')})</span></p>
+                <p class="font-bold text-xs truncate">${esc(r.studentName)} <span class="font-mono text-slate-400">(${esc(r.seatNumber || '—')})</span>
+                  ${months ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">${months}m</span>` : ''}
+                  ${disc > 0 ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold">-${fmtINR(disc)}${r.offerNote ? ' ' + esc(r.offerNote) : ''}</span>` : ''}
+                </p>
                 <p class="text-[11px] text-slate-500">${esc(r.id)} • ${fmtDate(r.date)} • ${esc(r.mode)} • ${esc(branchName(r.branchId))}</p>
+                ${(r.remarks || dueAfter > 0 || r.newExpiry) ? `<p class="text-[10px] text-slate-400 mt-0.5">${r.newExpiry ? `Valid Till: ${fmtDate(r.newExpiry)}` : ''}${r.newExpiry && dueAfter > 0 ? ' • ' : ''}${dueAfter > 0 ? `<span class="text-rose-500 font-bold">Due After: ${fmtINR(dueAfter)}</span>` : ''}${r.remarks ? `${(r.newExpiry||dueAfter>0)?' • ':''}${esc(r.remarks)}` : ''}</p>` : ''}
               </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <span class="font-extrabold text-sm text-emerald-600 dark:text-emerald-400">${fmtINR(r.amount)}</span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="font-extrabold text-sm text-emerald-600 dark:text-emerald-400 mr-1">${fmtINR(r.amount)}</span>
+                <button onclick="shareReceiptWhatsApp('${esc(r.id)}')" class="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-100" title="WhatsApp Digital Receipt Share"><i data-lucide="message-circle" class="w-4 h-4"></i></button>
                 <button onclick="openReceiptPrint('${esc(r.id)}')" class="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800" title="Print Receipt"><i data-lucide="printer" class="w-4 h-4"></i></button>
+                <button onclick="deleteReceipt('${esc(r.id)}')" class="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-500" title="Delete Receipt"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
               </div>
-            </div>
-          `).join('') || `<p class="text-xs text-slate-500 py-8 text-center">No receipts yet.</p>`}
+            </div>`;
+          }).join('') || `<p class="text-xs text-slate-500 py-8 text-center">No receipts for ${esc(periodLabel)}.</p>`}
         </div>
       </div>
 
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
         <div class="flex items-center justify-between mb-3">
           <div>
-            <h3 class="font-bold text-sm">Expenses Ledger <span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 ml-1">PRIVATE</span></h3>
+            <h3 class="font-bold text-sm">Expenses Ledger (${exps.length}) <span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 ml-1">PRIVATE</span></h3>
             <p class="text-[11px] text-slate-500">Never exposed to Student App</p>
           </div>
           <button onclick="openExpenseModal()" class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">+ Add Expense</button>
@@ -1794,7 +2149,7 @@ function viewFees() {
                 <button onclick="deleteExpense('${esc(x.id)}')" class="p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950/50 text-rose-500"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
               </div>
             </div>
-          `).join('') || `<p class="text-xs text-slate-500 py-8 text-center">No expenses recorded.</p>`}
+          `).join('') || `<p class="text-xs text-slate-500 py-8 text-center">No expenses for ${esc(periodLabel)}.</p>`}
         </div>
       </div>
     </div>
@@ -1824,6 +2179,50 @@ function viewFees() {
       </div>
     </div>
   `;
+}
+
+function deleteReceipt(id) {
+  const r = state.receipts.find(item => item.id === id && !item.isDeleted);
+  if (!r) return;
+  if (!confirm(`Delete receipt ${r.id} (${fmtINR(r.amount)} for ${r.studentName})?\n\nThis will recalculate Fee Collection & Net Balance and sync the deletion to the cloud.`)) return;
+  const now = Date.now();
+  r.isDeleted = true;
+  r.deletedAt = now;
+  r.updatedAt = now;
+  saveLocalState();
+  CloudBridge.softDeleteDoc('receipts', id, { id, updatedAt: now });
+  render();
+  showToast(`Receipt ${r.id} deleted & ledger updated.`);
+}
+
+function shareReceiptWhatsApp(id) {
+  const r = state.receipts.find(x => x.id === id && !x.isDeleted);
+  if (!r) return;
+  const s = state.students.find(x => x.id === r.studentId) || null;
+  const mobile = normalizeMobile(r.studentMobile || (s ? s.mobile : ''));
+  if (mobile.length !== 10) return showToast('Valid 10-digit student mobile number not found.', 'error');
+  const months = Number(r.durationMonths || r.months || 1);
+  const disc = Number(r.discount || 0);
+  const dueBal = r.dueBalanceAfter !== undefined ? Number(r.dueBalanceAfter || 0) : Number(s ? s.dueAmount || 0 : 0);
+  const validTill = r.newExpiry || (s ? s.membershipExpiry : '');
+  const msg =
+    `🧾 *DIGITAL FEE RECEIPT*\n` +
+    `*${state.settings.libraryName}*\n` +
+    `━━━━━━━━━━━━━━━━━━\n` +
+    `📍 Branch: *${branchName(r.branchId)}*\n` +
+    `🔢 Receipt No.: *${r.id}*\n` +
+    `📅 Date: *${fmtDate(r.date)}*\n` +
+    `👤 Student: *${r.studentName}*\n` +
+    `🪑 Seat No.: *${r.seatNumber || '—'}*\n` +
+    `⏳ Plan Duration: *${months} Month${months===1?'':'s'}*\n` +
+    `${disc > 0 ? `🏷️ Discount: *-${fmtINR(disc)}*${r.offerNote ? ` (${r.offerNote})` : ''}\n` : ''}` +
+    `💳 Mode: *${r.mode || 'Cash'}*\n` +
+    `✅ *Paid Amount: ${fmtINR(r.amount)}*\n` +
+    `${dueBal > 0 ? `⚠️ *Due Balance: ${fmtINR(dueBal)}*\n` : `✅ Due Balance: *₹0 (Fully Paid)*\n`}` +
+    `${validTill ? `📆 Valid Till: *${fmtDate(validTill)}*\n` : ''}` +
+    `━━━━━━━━━━━━━━━━━━\n` +
+    `Thank you for studying with us! 📚`;
+  window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(msg)}`, '_blank');
 }
 
 function deleteExpense(id) {
@@ -2400,21 +2799,23 @@ function updateDeskRequest(id, status) {
 // =============================================================================
 function viewSettings() {
   const bkp = getBackupMeta();
+  const disc = state.settings.multiMonthDiscounts || { 1: 0, 2: 0, 3: 200, 4: 250, 6: 500, 12: 1200 };
   return `
     <div class="grid lg:grid-cols-2 gap-4">
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-bold text-sm">Zero-Loss Smart Sync (Firestore)</h3>
             <p class="text-xs text-slate-500">Timestamp-merged per record • Auto-backup before every sync • Soft-deletes</p>
           </div>
-          <span class="px-2.5 py-1 rounded-full text-xs font-bold ${CloudBridge.connected ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">${CloudBridge.connected ? 'Configured' : 'Local Mode'}</span>
+          <span class="px-2.5 py-1 rounded-full text-xs font-bold shrink-0 ${CloudBridge.connected ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">${CloudBridge.connected ? 'Configured' : 'Local Mode'}</span>
         </div>
         <div class="text-xs space-y-1 p-3 rounded-xl bg-slate-50 dark:bg-slate-800">
           <p><b>Project ID:</b> ${esc(FIREBASE_CONFIG.projectId || 'Not pasted yet (edit FIREBASE_CONFIG at top of file)')}</p>
           <p><b>Admin Auth:</b> ${CloudBridge.user ? esc(CloudBridge.user.email) + ' ✓' : 'Not signed in'}</p>
           <p><b>Last Smart Sync:</b> ${esc(state.settings.lastSyncAt || 'Never')}</p>
           <p><b>Last Auto-Backup:</b> ${bkp ? `${esc(bkp.label)} (${esc(bkp.reason)})` : 'Created automatically on first sync'}</p>
+          <p><b>App Version:</b> <span class="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold">SSL Admin • ${esc(APP_VERSION)}</span></p>
         </div>
         <div class="flex flex-wrap gap-2">
           <button onclick="openCloudModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Open Cloud Box</button>
@@ -2427,7 +2828,7 @@ function viewSettings() {
       </div>
 
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-        <h3 class="font-bold text-sm">Library & Student App Settings</h3>
+        <h3 class="font-bold text-sm">Library, Fee Offers & Student App Settings</h3>
         <div class="space-y-2.5 text-xs">
           <div>
             <label class="font-semibold text-slate-500">Library Name</label>
@@ -2443,6 +2844,27 @@ function viewSettings() {
               <input id="setFee" type="number" value="${esc(state.settings.defaultMonthlyFee)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
             </div>
           </div>
+          <div class="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 space-y-2">
+            <p class="font-bold text-amber-800 dark:text-amber-300">Default Multi-Month Offer Discounts (₹)</p>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label class="text-[10px] font-semibold text-slate-500">3 Months (₹)</label>
+                <input id="setDisc3" type="number" min="0" value="${esc(disc[3] ?? 200)}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              </div>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-500">4 Months (₹)</label>
+                <input id="setDisc4" type="number" min="0" value="${esc(disc[4] ?? 250)}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              </div>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-500">6 Months (₹)</label>
+                <input id="setDisc6" type="number" min="0" value="${esc(disc[6] ?? 500)}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              </div>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-500">12 Months (₹)</label>
+                <input id="setDisc12" type="number" min="0" value="${esc(disc[12] ?? 1200)}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+              </div>
+            </div>
+          </div>
           <div>
             <label class="font-semibold text-slate-500">Student App Link (included in WhatsApp shares)</label>
             <div class="flex gap-2 mt-1">
@@ -2455,7 +2877,10 @@ function viewSettings() {
       </div>
 
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 lg:col-span-2">
-        <h3 class="font-bold text-sm">Branches, Wi-Fi Passwords & Backup Tools</h3>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-bold text-sm">Branches, Wi-Fi Passwords & Backup Tools</h3>
+          <span class="text-[11px] font-mono text-slate-400">Version: ${esc(APP_VERSION)}</span>
+        </div>
         <div class="flex flex-wrap gap-2">
           <button onclick="openBranchModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="building-2" class="w-4 h-4"></i> Manage Branches & Wi-Fi</button>
           <button onclick="exportFullBackup()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Export JSON Backup</button>
@@ -2463,8 +2888,10 @@ function viewSettings() {
             <i data-lucide="upload" class="w-4 h-4"></i> Import JSON Backup
             <input type="file" accept=".json" onchange="importFullBackup(event)" class="hidden" />
           </label>
-          <button onclick="resetDemoData()" class="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-bold ml-auto">Reset Demo Data</button>
+          <button onclick="clearDemoDataOnly()" class="px-3.5 py-2 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 ml-auto"><i data-lucide="sparkles" class="w-4 h-4"></i> Clear Demo Data</button>
+          <button onclick="resetDemoData()" class="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-bold">Reset Demo Data</button>
         </div>
+        <p class="text-[11px] text-slate-400">“Clear Demo Data” safely soft-deletes only built-in sample records and never touches your real students, receipts, or expenses.</p>
       </div>
     </div>
   `;
@@ -2475,10 +2902,19 @@ function saveSettingsForm() {
   state.settings.adminPhone = normalizeMobile(document.getElementById('setAdminPhone').value) || state.settings.adminPhone;
   state.settings.defaultMonthlyFee = Number(document.getElementById('setFee').value) || 700;
   state.settings.studentAppUrl = document.getElementById('setStudentUrl').value.trim();
+  state.settings.multiMonthDiscounts = {
+    1: 0,
+    2: 0,
+    3: Math.max(0, Number(document.getElementById('setDisc3').value) || 0),
+    4: Math.max(0, Number(document.getElementById('setDisc4').value) || 0),
+    6: Math.max(0, Number(document.getElementById('setDisc6').value) || 0),
+    12: Math.max(0, Number(document.getElementById('setDisc12').value) || 0)
+  };
+  state.settings.updatedAt = Date.now();
   saveLocalState();
   CloudBridge.pushDoc('admin_settings', 'main', state.settings);
   render();
-  showToast('Settings saved & synced.');
+  showToast('Settings & offer discounts saved & synced.');
 }
 
 function openStudentApp() {
@@ -2513,10 +2949,67 @@ function importFullBackup(ev) {
   reader.readAsText(file);
 }
 
+async function clearDemoDataOnly() {
+  if (!confirm('Safely remove ONLY built-in sample/demo records (demo students, demo receipts, demo expenses, demo enquiries, demo notices, demo banners)?\n\nReal students, real receipts, and real expenses will NOT be touched. A rollback backup will be saved first.')) return;
+  await savePreSyncBackup('Before Clear Demo Data');
+  const now = Date.now();
+  let removed = 0;
+
+  const softDeleteDemoList = (arr, idSet, colName, extraFn) => {
+    (arr || []).forEach(item => {
+      if (item && !item.isDeleted && idSet.has(item.id)) {
+        item.isDeleted = true;
+        item.deletedAt = now;
+        item.updatedAt = now;
+        removed++;
+        if (extraFn) extraFn(item);
+        else if (colName) CloudBridge.softDeleteDoc(colName, item.id, { id: item.id, updatedAt: now });
+      }
+    });
+  };
+
+  // Free seats only if currently occupied by deleted demo students
+  const deletedDemoStuIds = new Set();
+  softDeleteDemoList(state.students, DEMO_IDS.students, null, (s) => {
+    deletedDemoStuIds.add(s.id);
+    if (s.seatNumber) {
+      const seat = state.seats.find(st => st.id === s.seatNumber);
+      if (seat && seat.studentId === s.id) {
+        seat.status = 'available'; seat.studentId = null; seat.updatedAt = now;
+        CloudBridge.pushSeat(seat);
+      }
+    }
+    CloudBridge.softDeleteDoc('students', normalizeMobile(s.mobile), { id: s.id, mobile: normalizeMobile(s.mobile), isActiveAccount: false, seatNumber: '', updatedAt: now });
+  });
+  state.seats.forEach(seat => {
+    if (seat.studentId && deletedDemoStuIds.has(seat.studentId)) {
+      seat.status = 'available'; seat.studentId = null; seat.updatedAt = now;
+      CloudBridge.pushSeat(seat);
+    }
+  });
+
+  softDeleteDemoList(state.receipts, DEMO_IDS.receipts, 'receipts');
+  softDeleteDemoList(state.expenses, DEMO_IDS.expenses, 'admin_expenses');
+  softDeleteDemoList(state.enquiries, DEMO_IDS.enquiries, 'admin_enquiries');
+  softDeleteDemoList(state.deskRequests, DEMO_IDS.deskRequests, 'desk_requests');
+  softDeleteDemoList(state.banners, DEMO_IDS.banners, 'banners');
+  softDeleteDemoList(state.notices, DEMO_IDS.notices, 'notices');
+  softDeleteDemoList(state.testAttempts, DEMO_IDS.testAttempts, 'test_attempts');
+
+  try { localStorage.setItem(DEMO_CLEARED_KEY, '1'); } catch (e) {}
+  state.settings.demoCleared = true;
+  state.settings.updatedAt = now;
+  saveLocalState();
+  CloudBridge.pushDoc('admin_settings', 'main', state.settings);
+  render();
+  showToast(removed ? `Cleared ${removed} demo record(s) safely! Real records untouched.` : 'No demo records left to clear.');
+}
+
 function resetDemoData() {
   if (!confirm('Reset local data to default sample records?')) return;
   savePreSyncBackup('Before Demo Reset');
   localStorage.removeItem(STORAGE_KEY);
+  try { localStorage.removeItem(DEMO_CLEARED_KEY); } catch (e) {}
   state = normalizeState(buildDefaultState());
   saveLocalState();
   render();
@@ -2602,21 +3095,119 @@ async function adminFirebaseSignIn() {
   }
 }
 
+// Student Add / Edit Modal Helpers
+let sfPayModeType = 'full'; // 'full' | 'partial' | 'unpaid'
+
+function setStudentDuration(months, autoDiscount = true) {
+  const m = Math.max(1, Math.min(36, Math.trunc(Number(months) || 1)));
+  const mInput = document.getElementById('sfMonths');
+  if (mInput) mInput.value = m;
+  document.querySelectorAll('.sf-dur-btn').forEach(btn => {
+    const active = Number(btn.dataset.months) === m;
+    btn.className = `sf-dur-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${active ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}`;
+  });
+  if (autoDiscount) {
+    const discEl = document.getElementById('sfDiscount');
+    const offerEl = document.getElementById('sfOfferNote');
+    const defDisc = getDefaultDiscountForMonths(m);
+    if (discEl) discEl.value = defDisc;
+    if (offerEl && (offerEl.value === '' || /^\d+ Months? Offer$/i.test(offerEl.value.trim()))) {
+      offerEl.value = defDisc > 0 ? `${m} Months Offer` : '';
+    }
+  }
+  updateStudentExpiryLive();
+  recalcStudentFeeModal();
+}
+
+function updateStudentExpiryLive() {
+  const startEl = document.getElementById('sfStart');
+  const monthsEl = document.getElementById('sfMonths');
+  const expEl = document.getElementById('sfExpiry');
+  if (startEl && monthsEl && expEl && startEl.value) {
+    const m = Math.max(1, Math.trunc(Number(monthsEl.value) || 1));
+    expEl.value = addMonths(startEl.value, m);
+  }
+}
+
+function setStudentPayStatus(mode) {
+  sfPayModeType = mode;
+  document.querySelectorAll('.sf-pay-btn').forEach(btn => {
+    const active = btn.dataset.status === mode;
+    const activeCls = mode === 'full' ? 'bg-emerald-600 text-white border-emerald-600'
+      : mode === 'partial' ? 'bg-amber-500 text-white border-amber-500'
+      : 'bg-rose-600 text-white border-rose-600';
+    btn.className = `sf-pay-btn py-2 px-2 rounded-xl text-[11px] font-bold border transition ${active ? activeCls : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'}`;
+  });
+  const paidEl = document.getElementById('sfPaid');
+  if (paidEl) {
+    if (mode === 'unpaid') { paidEl.value = 0; paidEl.readOnly = true; paidEl.classList.add('opacity-60'); }
+    else if (mode === 'full') { paidEl.readOnly = true; paidEl.classList.add('opacity-60'); }
+    else { paidEl.readOnly = false; paidEl.classList.remove('opacity-60'); }
+  }
+  recalcStudentFeeModal();
+}
+
+function recalcStudentFeeModal() {
+  const feeEl = document.getElementById('sfFee');
+  const monthsEl = document.getElementById('sfMonths');
+  const discEl = document.getElementById('sfDiscount');
+  const paidEl = document.getElementById('sfPaid');
+  const breakdownEl = document.getElementById('sfBreakdown');
+  const duePreviewEl = document.getElementById('sfDuePreview');
+  const dueWrap = document.getElementById('sfDueDateWrap');
+  if (!feeEl || !monthsEl) return;
+
+  const monthlyFee = Math.max(0, Number(feeEl.value) || 0);
+  const months = Math.max(1, Math.trunc(Number(monthsEl.value) || 1));
+  const discount = discEl ? Math.max(0, Number(discEl.value) || 0) : 0;
+  const baseTotal = monthlyFee * months;
+  const finalPayable = Math.max(0, baseTotal - discount);
+
+  if (breakdownEl) {
+    breakdownEl.innerHTML = `(${fmtINR(monthlyFee)} × ${months}m)${discount > 0 ? ` − ${fmtINR(discount)}` : ''} = <b class="text-indigo-700 dark:text-indigo-300 text-sm">${fmtINR(finalPayable)}</b>`;
+  }
+
+  if (paidEl && document.getElementById('sfNewAdmissionPaySection')) {
+    if (sfPayModeType === 'full') paidEl.value = finalPayable;
+    else if (sfPayModeType === 'unpaid') paidEl.value = 0;
+    const paidVal = Math.max(0, Number(paidEl.value) || 0);
+    const dueVal = Math.max(0, finalPayable - paidVal);
+    if (duePreviewEl) {
+      duePreviewEl.textContent = fmtINR(dueVal);
+      duePreviewEl.className = dueVal > 0 ? 'font-extrabold text-rose-600 dark:text-rose-400' : 'font-extrabold text-emerald-600 dark:text-emerald-400';
+    }
+    if (dueWrap) dueWrap.classList.toggle('hidden', dueVal <= 0);
+  }
+}
+
+function refreshStudentSeatOptions(currentSeatId = '') {
+  const bSel = document.getElementById('sfBranch');
+  const sSel = document.getElementById('sfSeat');
+  if (!bSel || !sSel) return;
+  const branchId = bSel.value;
+  const prev = sSel.value || currentSeatId;
+  const availSeats = activeOnly(state.seats).filter(x => x.branchId === branchId && (x.status === 'available' || x.id === currentSeatId || x.id === prev));
+  sSel.innerHTML = `<option value="">No Seat</option>` + availSeats.map(st => `<option value="${esc(st.id)}" ${prev===st.id?'selected':''}>${esc(st.id)} (${esc(branchName(st.branchId))})</option>`).join('');
+}
+
 // Student Add / Edit Modal
 function openStudentModal(studentId = null, prefill = {}) {
   const existing = studentId ? state.students.find(x => x.id === studentId) : null;
+  sfPayModeType = 'full';
+  const defaultFee = Number(state.settings.defaultMonthlyFee || 700);
   const s = existing || {
     id: '', name: prefill.name || '', mobile: prefill.mobile || '',
     accessCode: generateAccessCode(6),
     branchId: prefill.branchId || (selectedBranchId !== 'ALL' ? selectedBranchId : state.branches[0].id),
     seatNumber: '', planType: prefill.planType || 'Full Day', lockerNo: '',
-    monthlyFee: state.settings.defaultMonthlyFee || 700, paidAmount: state.settings.defaultMonthlyFee || 700, dueAmount: 0,
+    monthlyFee: defaultFee, paidAmount: defaultFee, dueAmount: 0, dueDate: '',
     membershipStart: todayIST(), membershipExpiry: addMonths(todayIST(), 1),
     targetExam: '', email: '', address: '', gender: 'Male', isVip: false, isActiveAccount: true
   };
-  const availSeats = activeOnly(state.seats).filter(x => x.status === 'available' || x.id === s.seatNumber);
+  const availSeats = activeOnly(state.seats).filter(x => x.branchId === s.branchId && (x.status === 'available' || x.id === s.seatNumber));
+  const initMonths = existing ? Number(existing.lastDurationMonths || 1) : 1;
 
-  openModal(existing ? `Edit Student — ${s.name}` : 'Add New Student', `
+  openModal(existing ? `Edit Student — ${s.name}` : 'Add New Student (Admission)', `
     <form onsubmit="saveStudentForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
       <div class="grid sm:grid-cols-2 gap-2.5">
         <div>
@@ -2627,6 +3218,11 @@ function openStudentModal(studentId = null, prefill = {}) {
           <label class="font-semibold text-slate-500">10-Digit Mobile *</label>
           <input id="sfMobile" required value="${esc(s.mobile)}" placeholder="9876543210" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
         </div>
+      </div>
+
+      <div>
+        <label class="font-semibold text-slate-500">Student Address (Village / Mohalla / Full Address)</label>
+        <input id="sfAddress" value="${esc(s.address || '')}" placeholder="e.g. Near Bus Stand, Kupda, Banswara" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
       </div>
 
       <div class="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60">
@@ -2640,7 +3236,7 @@ function openStudentModal(studentId = null, prefill = {}) {
       <div class="grid sm:grid-cols-3 gap-2.5">
         <div>
           <label class="font-semibold text-slate-500">Branch *</label>
-          <select id="sfBranch" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <select id="sfBranch" onchange="refreshStudentSeatOptions('${esc(s.seatNumber||'')}')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
             ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}" ${s.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
           </select>
         </div>
@@ -2659,30 +3255,101 @@ function openStudentModal(studentId = null, prefill = {}) {
         </div>
       </div>
 
-      <div class="grid sm:grid-cols-3 gap-2.5">
-        <div>
-          <label class="font-semibold text-slate-500">Monthly Fee (₹)</label>
-          <input id="sfFee" type="number" value="${esc(s.monthlyFee)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      <!-- Membership Duration & Multi-Month Discount -->
+      <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <label class="font-bold text-slate-700 dark:text-slate-200">Membership Duration & Expiry</label>
+          <span class="text-[10px] text-slate-500">Exact same-date calendar month</span>
         </div>
-        <div>
-          <label class="font-semibold text-slate-500">Paid (₹)</label>
-          <input id="sfPaid" type="number" value="${esc(s.paidAmount)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        <div class="flex flex-wrap gap-1.5">
+          ${[1,2,3,4,6,12].map(m => `<button type="button" data-months="${m}" onclick="setStudentDuration(${m}, true)" class="sf-dur-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${m===initMonths?'bg-indigo-600 text-white border-indigo-600':'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'}">${m} Month${m===1?'':'s'}</button>`).join('')}
+          <input id="sfMonths" type="number" min="1" max="36" value="${initMonths}" oninput="setStudentDuration(this.value, true)" title="Custom Months" class="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-center font-bold" />
         </div>
-        <div>
-          <label class="font-semibold text-slate-500">Target Exam</label>
-          <input id="sfExam" value="${esc(s.targetExam)}" placeholder="UPSC / SSC / RPSC" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+
+        <div class="grid sm:grid-cols-3 gap-2">
+          <div>
+            <label class="font-semibold text-slate-500">Monthly Fee (₹)</label>
+            <input id="sfFee" type="number" min="0" value="${esc(s.monthlyFee)}" oninput="recalcStudentFeeModal()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Discount (₹)</label>
+            <input id="sfDiscount" type="number" min="0" value="0" oninput="recalcStudentFeeModal()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Offer Note</label>
+            <input id="sfOfferNote" placeholder="e.g. 3 Months Offer" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+        </div>
+
+        <div id="sfBreakdown" class="px-3 py-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 text-xs font-semibold">
+          (${fmtINR(s.monthlyFee)} × ${initMonths}m) = <b class="text-sm">${fmtINR(Number(s.monthlyFee)*initMonths)}</b>
+        </div>
+
+        <div class="grid sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="font-semibold text-slate-500">Start / Admission Date</label>
+            <input id="sfStart" type="date" value="${esc(s.membershipStart)}" onchange="updateStudentExpiryLive()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Expiry Date (Manual override allowed)</label>
+            <input id="sfExpiry" type="date" value="${esc(s.membershipExpiry)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
         </div>
       </div>
 
-      <div class="grid sm:grid-cols-2 gap-2.5">
-        <div>
-          <label class="font-semibold text-slate-500">Membership Start</label>
-          <input id="sfStart" type="date" value="${esc(s.membershipStart)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      ${!existing ? `
+        <!-- Fee Collection Section (New Admission) -->
+        <div id="sfNewAdmissionPaySection" class="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <label class="font-bold text-emerald-800 dark:text-emerald-300">Fee Collection</label>
+            <span class="text-[11px]">Due Balance: <span id="sfDuePreview" class="font-extrabold text-emerald-600">₹0</span></span>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button type="button" data-status="full" onclick="setStudentPayStatus('full')" class="sf-pay-btn py-2 px-2 rounded-xl text-[11px] font-bold border bg-emerald-600 text-white border-emerald-600">Full Paid</button>
+            <button type="button" data-status="partial" onclick="setStudentPayStatus('partial')" class="sf-pay-btn py-2 px-2 rounded-xl text-[11px] font-bold border bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700">Partial Paid</button>
+            <button type="button" data-status="unpaid" onclick="setStudentPayStatus('unpaid')" class="sf-pay-btn py-2 px-2 rounded-xl text-[11px] font-bold border bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700">Unpaid / Later</button>
+          </div>
+          <div class="grid sm:grid-cols-3 gap-2">
+            <div>
+              <label class="font-semibold text-slate-500">Amount Paid Now (₹)</label>
+              <input id="sfPaid" type="number" min="0" value="${esc(s.monthlyFee)}" readonly oninput="recalcStudentFeeModal()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold opacity-60" />
+            </div>
+            <div>
+              <label class="font-semibold text-slate-500">Payment Mode</label>
+              <select id="sfPayMode" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                <option>Cash</option><option>UPI</option><option>Online</option><option>Bank Transfer</option>
+              </select>
+            </div>
+            <div>
+              <label class="font-semibold text-slate-500">Note / Txn ID</label>
+              <input id="sfPayNote" placeholder="Optional" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+            </div>
+          </div>
+          <div id="sfDueDateWrap" class="hidden">
+            <label class="font-semibold text-rose-600 dark:text-rose-400">Due / Promise Date (Optional)</label>
+            <input id="sfDueDate" type="date" class="w-full mt-1 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900" />
+          </div>
         </div>
-        <div>
-          <label class="font-semibold text-slate-500">Membership Expiry</label>
-          <input id="sfExpiry" type="date" value="${esc(s.membershipExpiry)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      ` : `
+        <div class="grid sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="font-semibold text-slate-500">Total Paid (₹)</label>
+            <input id="sfPaid" type="number" min="0" value="${esc(s.paidAmount)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Due Balance (₹)</label>
+            <input id="sfDue" type="number" min="0" value="${esc(s.dueAmount || 0)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Due / Promise Date</label>
+            <input id="sfDueDate" type="date" value="${esc(s.dueDate || '')}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+          </div>
         </div>
+      `}
+
+      <div>
+        <label class="font-semibold text-slate-500">Target Exam</label>
+        <input id="sfExam" value="${esc(s.targetExam || '')}" placeholder="UPSC / SSC / RPSC / NEET" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
       </div>
 
       <div class="flex flex-wrap gap-4 pt-1">
@@ -2696,52 +3363,115 @@ function openStudentModal(studentId = null, prefill = {}) {
       </div>
     </form>
   `, 'max-w-xl');
+
+  recalcStudentFeeModal();
 }
 
 function saveStudentForm(ev, existingId) {
   ev.preventDefault();
   const mobile = normalizeMobile(document.getElementById('sfMobile').value);
   if (mobile.length !== 10) return showToast('Enter a valid 10-digit mobile number.', 'error');
-  const dup = state.students.find(x => normalizeMobile(x.mobile) === mobile && x.id !== existingId);
+  const dup = state.students.find(x => !x.isDeleted && normalizeMobile(x.mobile) === mobile && x.id !== existingId);
   if (dup) return showToast(`Mobile ${mobile} is already registered to ${dup.name}.`, 'error');
 
-  const fee = Number(document.getElementById('sfFee').value) || 0;
-  const paid = Number(document.getElementById('sfPaid').value) || 0;
-  const due = Math.max(0, fee - paid);
+  const monthlyFee = Math.max(0, Number(document.getElementById('sfFee').value) || 0);
+  const months = Math.max(1, Math.trunc(Number(document.getElementById('sfMonths').value) || 1));
+  const discount = Math.max(0, Number(document.getElementById('sfDiscount').value) || 0);
+  const offerNote = (document.getElementById('sfOfferNote').value || '').trim();
+  const baseAmount = monthlyFee * months;
+  const finalAmount = Math.max(0, baseAmount - discount);
+
   const newSeatId = document.getElementById('sfSeat').value;
   const existing = existingId ? state.students.find(x => x.id === existingId) : null;
   const oldMobile = existing ? normalizeMobile(existing.mobile) : null;
   const oldSeatId = existing ? existing.seatNumber : '';
+  const now = Date.now();
+  const address = (document.getElementById('sfAddress').value || '').trim();
+
+  let paid = 0;
+  let due = 0;
+  let dueDate = '';
+  let newReceipt = null;
+
+  if (!existing) {
+    const rawPaid = Math.max(0, Number(document.getElementById('sfPaid').value) || 0);
+    if (sfPayModeType === 'full') paid = finalAmount;
+    else if (sfPayModeType === 'unpaid') paid = 0;
+    else paid = Math.min(finalAmount, rawPaid);
+    due = Math.max(0, finalAmount - paid);
+    dueDate = due > 0 ? ((document.getElementById('sfDueDate') && document.getElementById('sfDueDate').value) || '') : '';
+  } else {
+    paid = Math.max(0, Number(document.getElementById('sfPaid').value) || 0);
+    due = Math.max(0, Number(document.getElementById('sfDue').value) || 0);
+    dueDate = due > 0 ? ((document.getElementById('sfDueDate') && document.getElementById('sfDueDate').value) || '') : '';
+  }
+
+  const startDate = document.getElementById('sfStart').value || todayIST();
+  const expiryDate = document.getElementById('sfExpiry').value || addMonths(startDate, months);
 
   const rec = {
     ...(existing || { id: `LIB-${new Date().getFullYear()}-${String(Math.floor(100 + Math.random()*900))}`, registrationDate: todayIST() }),
     name: document.getElementById('sfName').value.trim(),
     mobile,
+    address,
     accessCode: document.getElementById('sfCode').value.trim() || generateAccessCode(6),
     branchId: document.getElementById('sfBranch').value,
     seatNumber: newSeatId,
     planType: document.getElementById('sfPlan').value,
-    monthlyFee: fee,
+    monthlyFee,
+    lastDurationMonths: months,
     paidAmount: paid,
     dueAmount: due,
-    membershipStart: document.getElementById('sfStart').value,
-    membershipExpiry: document.getElementById('sfExpiry').value,
+    dueDate,
+    membershipStart: startDate,
+    membershipExpiry: expiryDate,
     paymentStatus: due > 0 ? 'Pending' : 'Paid',
     targetExam: document.getElementById('sfExam').value.trim(),
     isActiveAccount: document.getElementById('sfActive').checked,
     isVip: document.getElementById('sfVip').checked,
-    pinUpdatedAt: Date.now(),
-    updatedAt: Date.now(),
+    pinUpdatedAt: now,
+    updatedAt: now,
     isDeleted: false
   };
 
+  if (!existing && paid > 0) {
+    const payMode = document.getElementById('sfPayMode') ? document.getElementById('sfPayMode').value : 'Cash';
+    const payNote = document.getElementById('sfPayNote') ? document.getElementById('sfPayNote').value.trim() : '';
+    newReceipt = {
+      id: uid('RCP'),
+      branchId: rec.branchId,
+      studentId: rec.id,
+      studentName: rec.name,
+      studentMobile: rec.mobile,
+      address: rec.address,
+      seatNumber: rec.seatNumber || '—',
+      amount: paid,
+      months,
+      durationMonths: months,
+      baseAmount,
+      discount,
+      offerNote,
+      finalAmount,
+      dueBalanceAfter: due,
+      mode: payMode,
+      paymentNote: payNote,
+      date: todayIST(),
+      status: 'Verified',
+      remarks: payNote || (due > 0 ? `Admission (Partial Paid • Due ${fmtINR(due)})` : `Admission (${months} Month${months===1?'':'s'})`),
+      newExpiry: rec.membershipExpiry,
+      updatedAt: now,
+      isDeleted: false
+    };
+    state.receipts.unshift(newReceipt);
+  }
+
   if (oldSeatId && oldSeatId !== newSeatId) {
     const oldSeat = state.seats.find(x => x.id === oldSeatId);
-    if (oldSeat) { oldSeat.status = 'available'; oldSeat.studentId = null; oldSeat.updatedAt = Date.now(); CloudBridge.pushSeat(oldSeat); }
+    if (oldSeat) { oldSeat.status = 'available'; oldSeat.studentId = null; oldSeat.updatedAt = now; CloudBridge.pushSeat(oldSeat); }
   }
   if (newSeatId) {
     const newSeat = state.seats.find(x => x.id === newSeatId);
-    if (newSeat) { newSeat.status = 'occupied'; newSeat.studentId = rec.id; newSeat.shift = rec.planType; newSeat.updatedAt = Date.now(); CloudBridge.pushSeat(newSeat); }
+    if (newSeat) { newSeat.status = 'occupied'; newSeat.studentId = rec.id; newSeat.shift = rec.planType; newSeat.updatedAt = now; CloudBridge.pushSeat(newSeat); }
   }
 
   if (existing) {
@@ -2753,9 +3483,12 @@ function saveStudentForm(ev, existingId) {
 
   saveLocalState();
   CloudBridge.pushStudent(rec, oldMobile);
+  if (newReceipt) CloudBridge.pushDoc('receipts', newReceipt.id, newReceipt);
   closeModal();
   render();
-  showToast(existing ? `Updated ${rec.name} ✓` : `Added ${rec.name} (PIN: ${rec.accessCode}) ✓`);
+  if (existing) showToast(`Updated ${rec.name} ✓`);
+  else if (newReceipt) showToast(`Added ${rec.name} • Receipt ${newReceipt.id} (${fmtINR(paid)})${due>0 ? ` • Due ${fmtINR(due)}` : ''} ✓`);
+  else showToast(`Added ${rec.name} (Pay Later • Due ${fmtINR(due)}) ✓`);
 }
 
 // Seat Modal
@@ -2826,79 +3559,377 @@ function updateSeat(seatId, mode) {
   showToast(`Seat ${seat.id} updated.`);
 }
 
-// Record Fee Modal
+// Record Fee / Renew Modal Helpers
+let pmPayManualEdited = false;
+
+function getPaymentSelectedStudent() {
+  const sel = document.getElementById('pmStudent');
+  return sel ? state.students.find(x => x.id === sel.value && !x.isDeleted) : null;
+}
+
+function setPaymentDuration(months, autoDiscount = true) {
+  const m = Math.max(1, Math.min(36, Math.trunc(Number(months) || 1)));
+  const mEl = document.getElementById('pmMonths');
+  if (mEl) mEl.value = m;
+  document.querySelectorAll('.pm-dur-btn').forEach(btn => {
+    const active = Number(btn.dataset.months) === m;
+    btn.className = `pm-dur-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${active ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}`;
+  });
+  if (autoDiscount) {
+    const discEl = document.getElementById('pmDiscount');
+    const offerEl = document.getElementById('pmOfferNote');
+    const defDisc = getDefaultDiscountForMonths(m);
+    if (discEl) discEl.value = defDisc;
+    if (offerEl && (offerEl.value === '' || /^\d+ Months? Offer$/i.test(offerEl.value.trim()))) {
+      offerEl.value = defDisc > 0 ? `${m} Months Offer` : '';
+    }
+  }
+  pmPayManualEdited = false;
+  updatePaymentExpiryLive();
+  recalcPaymentModal();
+}
+
+function updatePaymentExpiryLive() {
+  const s = getPaymentSelectedStudent();
+  const expEl = document.getElementById('pmExpiry');
+  const mEl = document.getElementById('pmMonths');
+  if (!s || !expEl || !mEl) return;
+  const m = Math.max(1, Math.trunc(Number(mEl.value) || 1));
+  const baseDate = calcRemainingDays(s.membershipExpiry) > 0 ? s.membershipExpiry : todayIST();
+  expEl.value = addMonths(baseDate, m);
+}
+
+function recalcPaymentModal(fromAmountInput = false) {
+  const feeEl = document.getElementById('pmMonthlyFee');
+  const mEl = document.getElementById('pmMonths');
+  const discEl = document.getElementById('pmDiscount');
+  const amtEl = document.getElementById('pmAmount');
+  const brEl = document.getElementById('pmBreakdown');
+  const dueEl = document.getElementById('pmDuePreview');
+  const dueWrap = document.getElementById('pmDueDateWrap');
+  if (!feeEl || !mEl || !amtEl) return;
+
+  if (fromAmountInput) pmPayManualEdited = true;
+  const monthlyFee = Math.max(0, Number(feeEl.value) || 0);
+  const months = Math.max(1, Math.trunc(Number(mEl.value) || 1));
+  const discount = discEl ? Math.max(0, Number(discEl.value) || 0) : 0;
+  const baseAmount = monthlyFee * months;
+  const finalPayable = Math.max(0, baseAmount - discount);
+
+  if (!pmPayManualEdited) amtEl.value = finalPayable;
+  const paidNow = Math.max(0, Number(amtEl.value) || 0);
+  const dueFromRenewal = Math.max(0, finalPayable - paidNow);
+
+  if (brEl) {
+    brEl.innerHTML = `(${fmtINR(monthlyFee)} × ${months}m)${discount > 0 ? ` − ${fmtINR(discount)}` : ''} = <b class="text-indigo-700 dark:text-indigo-300 text-sm">${fmtINR(finalPayable)}</b>`;
+  }
+  if (dueEl) {
+    dueEl.textContent = fmtINR(dueFromRenewal);
+    dueEl.className = dueFromRenewal > 0 ? 'font-extrabold text-rose-600 dark:text-rose-400' : 'font-extrabold text-emerald-600 dark:text-emerald-400';
+  }
+  if (dueWrap) dueWrap.classList.toggle('hidden', dueFromRenewal <= 0);
+}
+
+function onPaymentStudentChange() {
+  const s = getPaymentSelectedStudent();
+  if (!s) return;
+  const feeEl = document.getElementById('pmMonthlyFee');
+  if (feeEl) feeEl.value = s.monthlyFee || state.settings.defaultMonthlyFee || 700;
+  const warnEl = document.getElementById('pmOldDueAlert');
+  if (warnEl) {
+    const d = Number(s.dueAmount || 0);
+    if (d > 0) {
+      warnEl.classList.remove('hidden');
+      warnEl.innerHTML = `<span><b>Note:</b> ${esc(s.name)} currently has a pending due of <b>${fmtINR(d)}</b>.</span> <button type="button" onclick="openCollectDueModal('${esc(s.id)}')" class="underline font-bold">Collect Due Instead</button>`;
+    } else {
+      warnEl.classList.add('hidden');
+      warnEl.innerHTML = '';
+    }
+  }
+  pmPayManualEdited = false;
+  updatePaymentExpiryLive();
+  recalcPaymentModal();
+}
+
+// Record Fee / Renew Modal
 function openPaymentModal(studentId = '') {
-  const stu = studentId ? state.students.find(x => x.id === studentId) : state.students[0];
+  const activeStuds = activeOnly(state.students);
+  if (!activeStuds.length) return showToast('Add a student first before recording fees.', 'warning');
+  const stu = (studentId ? activeStuds.find(x => x.id === studentId) : activeStuds[0]) || activeStuds[0];
+  pmPayManualEdited = false;
+  const monthlyFee = Number(stu.monthlyFee || state.settings.defaultMonthlyFee || 700);
+  const baseDate = calcRemainingDays(stu.membershipExpiry) > 0 ? stu.membershipExpiry : todayIST();
+  const initExpiry = addMonths(baseDate, 1);
+
   openModal('Record Fee / Renew Membership', `
     <form onsubmit="savePaymentForm(event)" class="space-y-3 text-xs">
       <div>
         <label class="font-semibold text-slate-500">Student</label>
-        <select id="pmStudent" onchange="const x=state.students.find(s=>s.id===this.value);if(x)document.getElementById('pmAmount').value=x.monthlyFee||state.settings.defaultMonthlyFee" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-          ${activeOnly(state.students).map(s => `<option value="${esc(s.id)}" ${stu && s.id===stu.id?'selected':''}>${esc(s.name)} — ${esc(branchName(s.branchId))} (${esc(s.seatNumber||'No Seat')})</option>`).join('')}
+        <select id="pmStudent" onchange="onPaymentStudentChange()" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          ${activeStuds.map(s => `<option value="${esc(s.id)}" ${stu && s.id===stu.id?'selected':''}>${esc(s.name)} — ${esc(branchName(s.branchId))} (${esc(s.seatNumber||'No Seat')})</option>`).join('')}
         </select>
       </div>
-      <div class="grid grid-cols-3 gap-2">
+
+      <div id="pmOldDueAlert" class="${Number(stu.dueAmount||0)>0 ? '' : 'hidden'} p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+        <span><b>Note:</b> ${esc(stu.name)} currently has a pending due of <b>${fmtINR(stu.dueAmount)}</b>.</span>
+        <button type="button" onclick="openCollectDueModal('${esc(stu.id)}')" class="underline font-bold">Collect Due Instead</button>
+      </div>
+
+      <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <label class="font-bold">Membership Duration</label>
+          <span class="text-[10px] text-slate-500">Exact calendar month</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${[1,2,3,4,6,12].map(m => `<button type="button" data-months="${m}" onclick="setPaymentDuration(${m}, true)" class="pm-dur-btn px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${m===1?'bg-indigo-600 text-white border-indigo-600':'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'}">${m} Month${m===1?'':'s'}</button>`).join('')}
+          <input id="pmMonths" type="number" min="1" max="36" value="1" oninput="setPaymentDuration(this.value, true)" title="Custom Months" class="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-center font-bold" />
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div>
+            <label class="font-semibold text-slate-500">Monthly Fee (₹)</label>
+            <input id="pmMonthlyFee" type="number" min="0" value="${monthlyFee}" oninput="pmPayManualEdited=false;recalcPaymentModal()" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Discount (₹)</label>
+            <input id="pmDiscount" type="number" min="0" value="0" oninput="pmPayManualEdited=false;recalcPaymentModal()" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+          <div>
+            <label class="font-semibold text-slate-500">Offer Note</label>
+            <input id="pmOfferNote" placeholder="e.g. 3 Months Offer" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          </div>
+        </div>
+        <div id="pmBreakdown" class="px-3 py-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-200 font-semibold">
+          (${fmtINR(monthlyFee)} × 1m) = <b class="text-sm">${fmtINR(monthlyFee)}</b>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
         <div>
-          <label class="font-semibold text-slate-500">Amount (₹)</label>
-          <input id="pmAmount" type="number" required value="${stu ? (stu.monthlyFee || 700) : 700}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+          <label class="font-semibold text-slate-500">Amount Paid Now (₹)</label>
+          <input id="pmAmount" type="number" min="0" required value="${monthlyFee}" oninput="recalcPaymentModal(true)" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold" />
         </div>
         <div>
-          <label class="font-semibold text-slate-500">Months</label>
-          <select id="pmMonths" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-            <option value="1">1 Month</option><option value="2">2 Months</option><option value="3">3 Months</option><option value="6">6 Months</option><option value="12">12 Months</option>
-          </select>
-        </div>
-        <div>
-          <label class="font-semibold text-slate-500">Mode</label>
+          <label class="font-semibold text-slate-500">Payment Mode</label>
           <select id="pmMode" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
             <option>UPI</option><option>Cash</option><option>Online</option><option>Bank Transfer</option>
           </select>
         </div>
+        <div class="col-span-2 sm:col-span-1">
+          <label class="font-semibold text-slate-500">New Expiry (Editable)</label>
+          <input id="pmExpiry" type="date" required value="${initExpiry}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
       </div>
+
+      <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="font-semibold text-slate-500">Due from this Renewal:</span>
+        <span id="pmDuePreview" class="font-extrabold text-emerald-600">₹0</span>
+      </div>
+
+      <div id="pmDueDateWrap" class="hidden">
+        <label class="font-semibold text-rose-600 dark:text-rose-400">Due / Promise Date (Optional)</label>
+        <input id="pmDueDate" type="date" class="w-full mt-1 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900" />
+      </div>
+
       <div>
-        <label class="font-semibold text-slate-500">Remarks</label>
+        <label class="font-semibold text-slate-500">Remarks / Transaction ID</label>
         <input id="pmRemarks" value="Monthly Renewal" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
       </div>
       <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Record Payment & Auto-Renew</button>
     </form>
-  `);
+  `, 'max-w-lg');
 }
 
 function savePaymentForm(ev) {
   ev.preventDefault();
-  const s = state.students.find(x => x.id === document.getElementById('pmStudent').value);
+  const s = state.students.find(x => x.id === document.getElementById('pmStudent').value && !x.isDeleted);
   if (!s) return;
-  const amount = Number(document.getElementById('pmAmount').value) || 0;
-  const months = Number(document.getElementById('pmMonths').value) || 1;
+  const monthlyFee = Math.max(0, Number(document.getElementById('pmMonthlyFee').value) || 0);
+  const months = Math.max(1, Math.trunc(Number(document.getElementById('pmMonths').value) || 1));
+  const discount = Math.max(0, Number(document.getElementById('pmDiscount').value) || 0);
+  const offerNote = (document.getElementById('pmOfferNote').value || '').trim();
+  const baseAmount = monthlyFee * months;
+  const finalAmount = Math.max(0, baseAmount - discount);
+  const amount = Math.max(0, Number(document.getElementById('pmAmount').value) || 0);
+  const renewalDue = Math.max(0, finalAmount - amount);
   const baseDate = calcRemainingDays(s.membershipExpiry) > 0 ? s.membershipExpiry : todayIST();
-  const newExpiry = addMonths(baseDate, months);
+  const newExpiry = document.getElementById('pmExpiry').value || addMonths(baseDate, months);
+  const dueDate = renewalDue > 0 ? ((document.getElementById('pmDueDate') && document.getElementById('pmDueDate').value) || s.dueDate || '') : (s.dueDate || '');
+  const now = Date.now();
 
+  s.monthlyFee = monthlyFee || s.monthlyFee;
+  s.lastDurationMonths = months;
   s.membershipExpiry = newExpiry;
-  s.paidAmount = amount;
-  s.dueAmount = 0;
-  s.paymentStatus = 'Paid';
+  s.paidAmount = Number(s.paidAmount || 0) + amount;
+  s.dueAmount = Number(s.dueAmount || 0) + renewalDue;
+  s.dueDate = s.dueAmount > 0 ? dueDate : '';
+  s.paymentStatus = s.dueAmount > 0 ? 'Pending' : 'Paid';
   s.isActiveAccount = true;
-  s.updatedAt = Date.now();
+  s.updatedAt = now;
+
+  let rcp = null;
+  if (amount > 0) {
+    const remarks = document.getElementById('pmRemarks').value.trim();
+    rcp = {
+      id: uid('RCP'),
+      branchId: s.branchId,
+      studentId: s.id,
+      studentName: s.name,
+      studentMobile: normalizeMobile(s.mobile),
+      address: s.address || '',
+      seatNumber: s.seatNumber || '—',
+      amount,
+      months,
+      durationMonths: months,
+      baseAmount,
+      discount,
+      offerNote,
+      finalAmount,
+      dueBalanceAfter: s.dueAmount,
+      mode: document.getElementById('pmMode').value,
+      paymentNote: remarks,
+      date: todayIST(),
+      status: 'Verified',
+      remarks: remarks || (renewalDue > 0 ? `Renewal (${months}m • Partial Paid)` : `Renewal (${months} Month${months===1?'':'s'})`),
+      newExpiry,
+      updatedAt: now,
+      isDeleted: false
+    };
+    state.receipts.unshift(rcp);
+  }
+
+  saveLocalState();
+  CloudBridge.pushStudent(s);
+  if (rcp) CloudBridge.pushDoc('receipts', rcp.id, rcp);
+  closeModal();
+  render();
+  showToast(rcp
+    ? `Recorded ${fmtINR(amount)} for ${s.name}. Valid till ${fmtDate(newExpiry)}${renewalDue>0 ? ` • Due +${fmtINR(renewalDue)}` : ''}!`
+    : `Renewed ${s.name} till ${fmtDate(newExpiry)} (Due +${fmtINR(renewalDue)}).`);
+}
+
+// Collect Pending Due Modal (supports full or partial due payment)
+function openCollectDueModal(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const dueNow = Math.max(0, Number(s.dueAmount || 0));
+  if (dueNow <= 0) return showToast(`${s.name} has no pending due balance.`);
+
+  openModal(`Collect Pending Due — ${s.name}`, `
+    <form onsubmit="saveCollectDueForm(event, '${esc(s.id)}')" class="space-y-3 text-xs">
+      <div class="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-1">
+        <p class="font-bold text-sm">${esc(s.name)} <span class="font-mono text-xs text-slate-500">(${esc(s.seatNumber || 'No Seat')})</span></p>
+        <p class="text-[11px] text-slate-500">${esc(branchName(s.branchId))} • +91 ${esc(normalizeMobile(s.mobile))}</p>
+        <p class="pt-1 text-sm font-extrabold text-rose-600 dark:text-rose-400">Remaining Due: ${fmtINR(dueNow)}</p>
+        ${s.dueDate ? `<p class="text-[11px] text-slate-500">Promise / Due Date: <b>${fmtDate(s.dueDate)}</b></p>` : ''}
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Amount Collecting Now (₹) *</label>
+          <input id="cdAmount" type="number" min="1" max="${dueNow}" required value="${dueNow}" oninput="const rem=Math.max(0,${dueNow}-(Number(this.value)||0));document.getElementById('cdRemPreview').textContent=fmtINR(rem);document.getElementById('cdNextDueWrap').classList.toggle('hidden',rem<=0);" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Payment Mode</label>
+          <select id="cdMode" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option>Cash</option><option>UPI</option><option>Online</option><option>Bank Transfer</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800">
+        <span class="font-semibold text-slate-500">Balance Left After Payment:</span>
+        <span id="cdRemPreview" class="font-extrabold text-emerald-600">₹0</span>
+      </div>
+
+      <div id="cdNextDueWrap" class="hidden">
+        <label class="font-semibold text-rose-600 dark:text-rose-400">Next Due / Promise Date (Optional)</label>
+        <input id="cdNextDue" type="date" value="${esc(s.dueDate || '')}" class="w-full mt-1 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900" />
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Payment Date</label>
+          <input id="cdDate" type="date" value="${todayIST()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Note / Txn ID</label>
+          <input id="cdRemarks" placeholder="Due Clearance" value="Pending Due Payment" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Collect Due & Generate Receipt</button>
+    </form>
+  `);
+}
+
+function saveCollectDueForm(ev, studentId) {
+  ev.preventDefault();
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const oldDue = Math.max(0, Number(s.dueAmount || 0));
+  const paidNow = Math.max(0, Math.min(oldDue, Number(document.getElementById('cdAmount').value) || 0));
+  if (paidNow <= 0) return showToast('Enter a valid payment amount.', 'error');
+  const remaining = Math.max(0, oldDue - paidNow);
+  const now = Date.now();
+  const payDate = document.getElementById('cdDate').value || todayIST();
+  const mode = document.getElementById('cdMode').value;
+  const remarks = document.getElementById('cdRemarks').value.trim() || 'Pending Due Payment';
+  const nextDue = remaining > 0 ? ((document.getElementById('cdNextDue') && document.getElementById('cdNextDue').value) || '') : '';
+
+  s.dueAmount = remaining;
+  s.paidAmount = Number(s.paidAmount || 0) + paidNow;
+  s.dueDate = nextDue;
+  s.paymentStatus = remaining > 0 ? 'Pending' : 'Paid';
+  s.updatedAt = now;
 
   const rcp = {
-    id: uid('RCP'), branchId: s.branchId, studentId: s.id, studentName: s.name,
-    seatNumber: s.seatNumber || '—', amount, durationMonths: months,
-    mode: document.getElementById('pmMode').value, date: todayIST(),
-    status: 'Verified', remarks: document.getElementById('pmRemarks').value.trim(), newExpiry,
-    updatedAt: Date.now(), isDeleted: false
+    id: uid('RCP'),
+    branchId: s.branchId,
+    studentId: s.id,
+    studentName: s.name,
+    studentMobile: normalizeMobile(s.mobile),
+    address: s.address || '',
+    seatNumber: s.seatNumber || '—',
+    amount: paidNow,
+    months: Number(s.lastDurationMonths || 1),
+    durationMonths: Number(s.lastDurationMonths || 1),
+    baseAmount: oldDue,
+    discount: 0,
+    offerNote: '',
+    finalAmount: oldDue,
+    dueBalanceAfter: remaining,
+    isDueCollection: true,
+    mode,
+    paymentNote: remarks,
+    date: payDate,
+    status: 'Verified',
+    remarks: remaining > 0 ? `${remarks} (Due left: ${fmtINR(remaining)})` : `${remarks} (Cleared)`,
+    newExpiry: s.membershipExpiry,
+    updatedAt: now,
+    isDeleted: false
   };
+
   state.receipts.unshift(rcp);
   saveLocalState();
   CloudBridge.pushStudent(s);
   CloudBridge.pushDoc('receipts', rcp.id, rcp);
   closeModal();
   render();
-  showToast(`Recorded ${fmtINR(amount)} for ${s.name}. Unlocked until ${fmtDate(newExpiry)}!`);
+  showToast(remaining === 0 ? `Collected ${fmtINR(paidNow)} — ${s.name}'s due cleared! ✓` : `Collected ${fmtINR(paidNow)}. Remaining due: ${fmtINR(remaining)}.`);
 }
 
 function openReceiptPrint(id) {
   const r = state.receipts.find(x => x.id === id);
   if (!r) return;
+  const s = state.students.find(x => x.id === r.studentId) || null;
+  const address = r.address || (s ? s.address : '') || '';
+  const months = Number(r.durationMonths || r.months || 1);
+  const disc = Number(r.discount || 0);
+  const baseAmt = Number(r.baseAmount || (Number(r.amount || 0) + disc));
+  const finalAmt = Number(r.finalAmount || (baseAmt - disc));
+  const dueBal = r.dueBalanceAfter !== undefined ? Number(r.dueBalanceAfter || 0) : Number(s ? s.dueAmount || 0 : 0);
+  const validTill = r.newExpiry || (s ? s.membershipExpiry : '');
+
   openModal(`Fee Receipt — ${r.id}`, `
     <div class="print-only-area space-y-4 text-xs p-2">
       <div class="text-center border-b border-slate-200 pb-3">
@@ -2908,16 +3939,28 @@ function openReceiptPrint(id) {
       </div>
       <div class="grid grid-cols-2 gap-2">
         <p><b>Student:</b> ${esc(r.studentName)}</p>
-        <p><b>Seat:</b> ${esc(r.seatNumber)}</p>
-        <p><b>Mode:</b> ${esc(r.mode)}</p>
-        <p><b>Duration:</b> ${r.durationMonths || 1} month(s)</p>
+        <p><b>Seat:</b> ${esc(r.seatNumber || '—')}</p>
+        <p><b>Mobile:</b> +91 ${esc(normalizeMobile(r.studentMobile || (s ? s.mobile : '')))}</p>
+        <p><b>Mode:</b> ${esc(r.mode || 'Cash')}</p>
+        <p><b>Plan Duration:</b> ${months} Month${months===1?'':'s'}</p>
+        <p><b>Valid Till:</b> ${validTill ? fmtDate(validTill) : '—'}</p>
+        ${address ? `<p class="col-span-2"><b>Address:</b> ${esc(address)}</p>` : ''}
+      </div>
+      <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-1 text-[11px]">
+        ${!r.isDueCollection ? `<div class="flex justify-between"><span>Base Fee (${months}m)</span><b>${fmtINR(baseAmt)}</b></div>` : `<div class="flex justify-between"><span>Previous Due</span><b>${fmtINR(baseAmt)}</b></div>`}
+        ${disc > 0 ? `<div class="flex justify-between text-amber-700 dark:text-amber-400"><span>Discount ${r.offerNote ? `(${esc(r.offerNote)})` : ''}</span><b>-${fmtINR(disc)}</b></div>` : ''}
+        <div class="flex justify-between pt-1 border-t border-slate-200 dark:border-slate-700"><span>Final Payable</span><b>${fmtINR(finalAmt)}</b></div>
+        <div class="flex justify-between ${dueBal>0?'text-rose-600 font-bold':'text-emerald-600 font-bold'}"><span>Due Balance After Payment</span><b>${fmtINR(dueBal)}</b></div>
       </div>
       <div class="p-4 rounded-xl bg-emerald-50 text-emerald-800 text-center">
         <p class="text-[11px] font-semibold">AMOUNT PAID</p>
         <p class="text-2xl font-extrabold">${fmtINR(r.amount)}</p>
       </div>
       <p class="text-slate-500 text-center">${esc(r.remarks || '')}</p>
-      <button onclick="window.print()" class="no-print w-full py-2.5 rounded-xl bg-indigo-600 text-white font-bold">Print Receipt</button>
+      <div class="no-print grid grid-cols-2 gap-2">
+        <button onclick="window.print()" class="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center justify-center gap-1.5"><i data-lucide="printer" class="w-4 h-4"></i> Print Receipt</button>
+        <button onclick="shareReceiptWhatsApp('${esc(r.id)}')" class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center justify-center gap-1.5"><i data-lucide="message-circle" class="w-4 h-4"></i> WhatsApp Share</button>
+      </div>
     </div>
   `);
 }
@@ -3406,6 +4449,8 @@ function saveNoticeForm(ev) {
 // BOOT
 // =============================================================================
 document.documentElement.classList.toggle('dark', !!state.settings.darkMode);
+const _verBadge = document.getElementById('sidebarVersionBadge');
+if (_verBadge) _verBadge.textContent = `SSL Admin • ${APP_VERSION}`;
 mirrorSharedLocalSnapshot();
 render();
 CloudBridge.init();

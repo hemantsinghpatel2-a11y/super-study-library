@@ -40,10 +40,69 @@ jobs:
         run: mkdir -p build-output
 
       # ------------------------------------------------------------------
+      # 0. Compute auto-increment version & decode release keystore safely
+      # ------------------------------------------------------------------
+      - name: Compute auto-increment app version
+        run: |
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+          VERSION_NAME="1.0.${{ github.run_number }}"
+          echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "Auto-increment version: versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}"
+
+      - name: Validate signing secrets & decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=0
+          for VAR_NAME in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!VAR_NAME:-}" ]; then
+              echo "::error::Missing or empty GitHub Secret: ${VAR_NAME}"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            echo "::error::All 4 signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) must be configured."
+            exit 1
+          fi
+
+          KS_PATH="${RUNNER_TEMP}/release.jks"
+          rm -f "$KS_PATH"
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"; then
+            echo "::error::Failed to base64-decode ANDROID_KEYSTORE_BASE64. Check for corrupted secret text."
+            rm -f "$KS_PATH"
+            exit 1
+          fi
+
+          if [ ! -s "$KS_PATH" ]; then
+            echo "::error::Decoded keystore file is empty."
+            rm -f "$KS_PATH"
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "$KS_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null 2>&1; then
+            echo "::error::keytool validation failed! Verify ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
+            rm -f "$KS_PATH"
+            exit 1
+          fi
+
+          echo "ANDROID_KEYSTORE_PATH=${KS_PATH}" >> "$GITHUB_ENV"
+          echo "Release keystore decoded and verified successfully."
+
+      # ------------------------------------------------------------------
       # 1. Build Super Study Admin APK (com.superstudylibrary.admin)
       # ------------------------------------------------------------------
-      - name: Build Super Study Admin APK
+      - name: Build Super Study Admin Release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           rm -rf android
           node scripts/prepare-flavor.mjs admin
           npx cap add android
@@ -52,16 +111,21 @@ jobs:
           node scripts/patch-android.mjs admin
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
           cd ..
-          cp android/app/build/outputs/apk/debug/app-debug.apk build-output/Super-Study-Admin.apk
+          cp android/app/build/outputs/apk/release/app-release.apk build-output/Super-Study-Admin.apk
           ls -lh build-output/Super-Study-Admin.apk
 
       # ------------------------------------------------------------------
       # 2. Build Super Study Student APK (com.superstudylibrary.student)
       # ------------------------------------------------------------------
-      - name: Build Super Study Student APK
+      - name: Build Super Study Student Release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           rm -rf android
           node scripts/prepare-flavor.mjs student
           npx cap add android
@@ -70,13 +134,34 @@ jobs:
           node scripts/patch-android.mjs student
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
           cd ..
-          cp android/app/build/outputs/apk/debug/app-debug.apk build-output/Super-Study-Student.apk
+          cp android/app/build/outputs/apk/release/app-release.apk build-output/Super-Study-Student.apk
           ls -lh build-output/Super-Study-Student.apk
 
       # ------------------------------------------------------------------
-      # 3. Upload both APKs as separate downloadable artifacts
+      # 3. Verify APK signatures & remove temporary keystore file
+      # ------------------------------------------------------------------
+      - name: Verify APK signatures
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(ls -1 "${ANDROID_HOME}/build-tools"/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs build-output/Super-Study-Admin.apk
+            "$APKSIGNER" verify --print-certs build-output/Super-Study-Student.apk
+          else
+            echo "apksigner not found; falling back to jarsigner check."
+            jarsigner -verify build-output/Super-Study-Admin.apk
+            jarsigner -verify build-output/Super-Study-Student.apk
+          fi
+          echo "Verified both APKs for versionCode=${APP_VERSION_CODE}, versionName=${APP_VERSION_NAME}."
+
+      - name: Clean up decoded keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      # ------------------------------------------------------------------
+      # 4. Upload both APKs as separate downloadable artifacts
       # ------------------------------------------------------------------
       - name: Upload Super Study Admin APK
         uses: actions/upload-artifact@v4

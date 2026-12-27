@@ -264,4 +264,87 @@ public class MainActivity extends BridgeActivity {
 `;
 
 fs.writeFileSync(mainActivityPath, mainActivityJava, 'utf8');
-console.log(`Patched AndroidManifest.xml, strings.xml, and MainActivity.java for ${appName} (${appId}).`);
+
+// ---------------------------------------------------------------------------
+// 4. Patch android/app/build.gradle (Auto-Increment Version + Release Signing)
+// ---------------------------------------------------------------------------
+const buildGradlePath = path.join(root, 'android', 'app', 'build.gradle');
+if (fs.existsSync(buildGradlePath)) {
+  let gradle = fs.readFileSync(buildGradlePath, 'utf8');
+
+  if (!gradle.includes(`applicationId "${appId}"`) && !gradle.includes(`applicationId '${appId}'`)) {
+    throw new Error(`Unexpected applicationId in ${buildGradlePath}; expected "${appId}".`);
+  }
+
+  const versionCodeEnv = (process.env.APP_VERSION_CODE || '').trim();
+  const versionNameEnv = (process.env.APP_VERSION_NAME || '').trim();
+
+  if (versionCodeEnv) {
+    const code = Number.parseInt(versionCodeEnv, 10);
+    if (!Number.isInteger(code) || code <= 0) {
+      throw new Error(`Invalid APP_VERSION_CODE: "${versionCodeEnv}"`);
+    }
+    if (!/versionCode\s+\d+/.test(gradle)) {
+      throw new Error(`Could not locate versionCode in ${buildGradlePath}`);
+    }
+    gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${code}`);
+    console.log(`Set versionCode = ${code}`);
+  }
+
+  if (versionNameEnv) {
+    const safeName = versionNameEnv.replace(/["'\\]/g, '');
+    if (!/versionName\s+["'][^"']*["']/.test(gradle)) {
+      throw new Error(`Could not locate versionName in ${buildGradlePath}`);
+    }
+    gradle = gradle.replace(/versionName\s+["'][^"']*["']/, `versionName "${safeName}"`);
+    console.log(`Set versionName = "${safeName}"`);
+  }
+
+  const ksPath = (process.env.ANDROID_KEYSTORE_PATH || '').trim();
+  if (ksPath) {
+    const required = [
+      'ANDROID_KEYSTORE_PATH',
+      'ANDROID_KEYSTORE_PASSWORD',
+      'ANDROID_KEY_ALIAS',
+      'ANDROID_KEY_PASSWORD'
+    ];
+    for (const k of required) {
+      if (!(process.env[k] || '').trim()) {
+        throw new Error(`Missing required signing env var: ${k}`);
+      }
+    }
+
+    if (!gradle.includes('signingConfigs {')) {
+      const signingBlock = `    signingConfigs {
+        release {
+            storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))
+            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+        }
+    }
+    buildTypes {`;
+      if (!/buildTypes\s*\{/.test(gradle)) {
+        throw new Error(`Could not locate buildTypes block in ${buildGradlePath}`);
+      }
+      gradle = gradle.replace(/buildTypes\s*\{/, signingBlock);
+    }
+
+    if (!gradle.includes('signingConfig signingConfigs.release')) {
+      const releaseRegex = /(buildTypes\s*\{[\s\S]*?release\s*\{)/;
+      if (!releaseRegex.test(gradle)) {
+        throw new Error(`Could not locate buildTypes.release block in ${buildGradlePath}`);
+      }
+      gradle = gradle.replace(releaseRegex, '$1\n            signingConfig signingConfigs.release');
+    }
+    console.log('Configured Gradle release signingConfig (reading credentials from env vars).');
+  } else {
+    console.log('ANDROID_KEYSTORE_PATH not set; skipping release signingConfig patch.');
+  }
+
+  fs.writeFileSync(buildGradlePath, gradle, 'utf8');
+} else {
+  console.warn(`Warning: ${buildGradlePath} not found; skipping Gradle patch.`);
+}
+
+console.log(`Patched AndroidManifest.xml, strings.xml, MainActivity.java, and build.gradle for ${appName} (${appId}).`);
