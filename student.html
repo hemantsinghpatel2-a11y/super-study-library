@@ -20,6 +20,10 @@
   <!-- Firebase v10 Compat SDK (zero setup for students; connects silently) -->
   <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
+  <!-- PDF.js for true In-App canvas PDF preview (no forced downloads on Android WebView) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Lightweight QR generator for Digital Student ID Card -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; -webkit-tap-highlight-color: transparent; }
@@ -30,9 +34,17 @@
     @keyframes marquee { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
     .ticker-track { display: flex; width: max-content; animation: marquee 28s linear infinite; }
     .ticker-track:hover { animation-play-state: paused; }
+    /* Eye-Comfort Dark Mode for PDF Viewer & CBT Exam Player */
+    .eye-comfort-surface { background: #141923 !important; color: #e2e8f0 !important; border-color: #293548 !important; }
+    .eye-comfort-canvas canvas { filter: invert(0.88) hue-rotate(180deg) brightness(0.92) contrast(0.92); }
+    .cbt-font-sm { font-size: 0.875rem; }
+    .cbt-font-md { font-size: 1rem; }
+    .cbt-font-lg { font-size: 1.15rem; }
+    .cbt-font-xl { font-size: 1.3rem; }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen transition-colors">
+<div id="pdfViewerRoot"></div>
 
 <!-- LOGIN SCREEN -->
 <div id="loginView" class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-indigo-600 via-violet-600 to-slate-900">
@@ -93,7 +105,10 @@
         <p id="hdrBranch" class="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wide truncate"></p>
       </div>
     </div>
-    <div class="flex items-center gap-1.5">
+    <div class="flex items-center gap-1">
+      <button onclick="manualRefreshStudentData()" title="Refresh latest updates" class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">
+        <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+      </button>
       <button onclick="switchTab('notices')" class="relative p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">
         <i data-lucide="bell" class="w-4 h-4"></i>
         <span id="unreadDot" class="hidden absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500"></span>
@@ -104,6 +119,9 @@
       </button>
     </div>
   </header>
+
+  <!-- In-App Update Available Banner (Populated dynamically from version.json) -->
+  <div id="updateBannerRoot"></div>
 
   <!-- Expiry Lock Banner -->
   <div id="expiryBanner" class="hidden mx-4 mt-3 p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-3">
@@ -156,14 +174,32 @@ const SEEN_NOTICES_KEY = 'ssl_student_seen_notices_v1';
 const MISTAKES_KEY = 'ssl_student_mistakes_v1';
 const STUDY_LOGS_KEY = 'ssl_student_study_logs_v1';
 const THEME_KEY = 'ssl_student_dark_v1';
+const PDF_LAST_PAGE_KEY = 'ssl_student_pdf_last_page_v1';
+const BOOKMARKS_KEY = 'ssl_student_bookmarks_v1';
+const ACTIVE_EXAM_KEY = 'ssl_student_active_exam_v1';
+const EXAM_PREFS_KEY = 'ssl_student_exam_prefs_v1';
+const DAILY_QUIZ_KEY = 'ssl_student_daily_quiz_v1';
+const DEVICE_ID_KEY = 'ssl_student_device_id_v1';
+const LAST_PULL_KEY = 'ssl_student_last_pull_v1';
+const UPDATE_CHECK_KEY = 'ssl_student_update_check_v1';
 const SHARED_PREFIX = 'ssl_shared_v1_';
 const BC_CHANNEL_NAME = 'ssl_realtime_v1';
+const PDF_CACHE_DB_NAME = 'ssl_student_pdf_cache_v1';
+const AUTO_PULL_COOLDOWN_MS = 6 * 60 * 1000; // 6 minutes cooldown
+const UPDATE_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours cooldown
+const VERSION_JSON_URL = 'https://hemantsinghpatel2-a11y.github.io/super-study-library/version.json';
+const GH_RELEASES_API = 'https://api.github.com/repos/hemantsinghpatel2-a11y/super-study-library/releases/latest';
+
+if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
 
 const broadcast = (typeof BroadcastChannel !== 'undefined') ? new BroadcastChannel(BC_CHANNEL_NAME) : null;
 
 let db = null;
 let isCloud = false;
 let unsubs = [];
+let lastManualRefreshAt = 0;
 
 let session = null;     // { mobile, accessCode, studentId, branchId }
 let me = null;          // Logged-in student record
@@ -173,21 +209,51 @@ let myWifi = null;
 let branchSeats = [];   // Sanitized seat status for own branch ONLY
 let banners = [];       // Active branch-scoped top slideshow banners
 let notices = [];
+let subjects = [];      // Synced Subject hierarchy
+let topics = [];        // Synced Topic hierarchy
+let dailyQuizzes = [];  // Scheduled Daily 5-Q Micro-Quizzes
 let tests = [];
-let attempts = [];      // All sanitized attempts (enables both Branch-wise & Overall rank!)
+let myAttempts = [];    // ONLY the logged-in student's own attempts (strict rank privacy!)
+let anonAttemptScores = []; // Anonymized { testId, branchId, sidHash, totalMarks, timeTakenSeconds } — ZERO names/IDs/PII!
 let materials = [];
 let receipts = [];
 let myRequests = [];
 let seenNoticeIds = new Set(JSON.parse(localStorage.getItem(SEEN_NOTICES_KEY) || '[]'));
 let mistakes = JSON.parse(localStorage.getItem(MISTAKES_KEY) || '[]');
 let studyLogs = JSON.parse(localStorage.getItem(STUDY_LOGS_KEY) || '[]');
+let pdfLastPages = JSON.parse(localStorage.getItem(PDF_LAST_PAGE_KEY) || '{}');
+let bookmarks = (() => {
+  try {
+    const b = JSON.parse(localStorage.getItem(BOOKMARKS_KEY) || 'null');
+    if (b && Array.isArray(b.pdfIds) && Array.isArray(b.questions)) return b;
+  } catch (e) {}
+  return { pdfIds: [], questions: [] };
+})();
+let examPrefs = (() => {
+  try {
+    const p = JSON.parse(localStorage.getItem(EXAM_PREFS_KEY) || 'null');
+    if (p) return { fontScale: Number(p.fontScale || 0), eyeComfort: !!p.eyeComfort };
+  } catch (e) {}
+  return { fontScale: 0, eyeComfort: false };
+})();
+let dailyQuizDone = JSON.parse(localStorage.getItem(DAILY_QUIZ_KEY) || '{}'); // { 'YYYY-MM-DD': { score, total, answers, completedAt, quizId } }
+let offlinePdfIds = new Set();
+let offlinePdfStats = { count: 0, totalBytes: 0 };
+let pdfThumbsCache = {};
 
 let currentTab = 'home';
 let matFilter = 'all';
 let mistakeFilter = 'pending'; // 'pending' | 'revised' | 'all'
-let leaderboardScope = 'branch'; // 'branch' | 'overall'
+let mistakeTopicFilter = 'ALL';
+let savedFilter = 'pdfs'; // 'pdfs' | 'questions'
+let testNav = { level: 'subjects', subjectId: null, topicId: null, search: '' };
+let studyNav = { level: 'subjects', subjectId: null, topicId: null, search: '' };
 let activeExam = null;       // Running CBT engine state
 let examTimer = null;
+let examPaletteOpen = false;
+let activePdfState = null;   // Open In-App PDF Viewer state
+let activeDailyQuiz = null;  // Running Daily 5-Q Micro-Quiz modal state
+let availableUpdate = null;
 
 // Banner Carousel State
 let bannerIndex = 0;
@@ -348,6 +414,320 @@ function notDeleted(list) {
   return (list || []).filter(x => x && !x.isDeleted);
 }
 
+// Lightweight non-reversible hash for anonymized participant ranking (zero other students' PII kept in memory)
+function hashSid(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function reduceAttemptsAnonymized(allAttempts) {
+  const mineId = me ? me.id : '';
+  myAttempts = (allAttempts || [])
+    .filter(a => a && !a.isDeleted && a.studentId === mineId)
+    .sort((a, b) => (Number(b.submittedAt || 0) - Number(a.submittedAt || 0)));
+  // Store strictly anonymized score tuples ONLY — NEVER retain other students' names, seats, photos, or mobiles
+  anonAttemptScores = (allAttempts || [])
+    .filter(a => a && !a.isDeleted && a.testId)
+    .map(a => ({
+      testId: a.testId,
+      branchId: a.branchId,
+      sidHash: a.studentId === mineId ? '__ME__' : hashSid(a.studentId || a.id),
+      totalMarks: Number(a.totalMarks || 0),
+      timeTakenSeconds: Number(a.timeTakenSeconds || 99999)
+    }));
+}
+
+// =============================================================================
+// IN-APP OFFLINE PDF CACHE (IndexedDB — never touches phone Downloads folder)
+// =============================================================================
+function openPdfCacheDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+    const req = indexedDB.open(PDF_CACHE_DB_NAME, 1);
+    req.onupgradeneeded = (e) => {
+      const idb = e.target.result;
+      if (!idb.objectStoreNames.contains('pdfs')) idb.createObjectStore('pdfs', { keyPath: 'id' });
+      if (!idb.objectStoreNames.contains('thumbs')) idb.createObjectStore('thumbs', { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbCachePut(storeName, obj) {
+  try {
+    const idb = await openPdfCacheDB();
+    return await new Promise((res, rej) => {
+      const tx = idb.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(obj);
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => rej(tx.error);
+    });
+  } catch (e) { console.warn('idbCachePut:', e); return false; }
+}
+
+async function idbCacheGet(storeName, id) {
+  try {
+    const idb = await openPdfCacheDB();
+    return await new Promise((res) => {
+      const tx = idb.transaction(storeName, 'readonly');
+      const r = tx.objectStore(storeName).get(id);
+      r.onsuccess = () => res(r.result || null);
+      r.onerror = () => res(null);
+    });
+  } catch (e) { return null; }
+}
+
+async function idbCacheDelete(storeName, id) {
+  try {
+    const idb = await openPdfCacheDB();
+    return await new Promise((res) => {
+      const tx = idb.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).delete(id);
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  } catch (e) { return false; }
+}
+
+async function refreshOfflinePdfMeta() {
+  try {
+    const idb = await openPdfCacheDB();
+    const rows = await new Promise((res) => {
+      const tx = idb.transaction('pdfs', 'readonly');
+      const r = tx.objectStore('pdfs').getAll();
+      r.onsuccess = () => res(r.result || []);
+      r.onerror = () => res([]);
+    });
+    offlinePdfIds = new Set(rows.map(r => r.id));
+    offlinePdfStats = {
+      count: rows.length,
+      totalBytes: rows.reduce((sum, r) => sum + Number(r.size || (r.bytes ? r.bytes.byteLength : 0) || 0), 0)
+    };
+  } catch (e) {
+    offlinePdfIds = new Set();
+    offlinePdfStats = { count: 0, totalBytes: 0 };
+  }
+}
+
+async function clearAllOfflinePdfs() {
+  if (!confirm('Remove all offline PDF copies stored inside this app?')) return;
+  try {
+    const idb = await openPdfCacheDB();
+    await new Promise((res) => {
+      const tx = idb.transaction('pdfs', 'readwrite');
+      tx.objectStore('pdfs').clear();
+      tx.oncomplete = () => res();
+      tx.onerror = () => res();
+    });
+    await refreshOfflinePdfMeta();
+    showToast('Offline PDF cache cleared ✓', 'success');
+    renderPortal();
+  } catch (e) { showToast('Could not clear cache.', 'error'); }
+}
+
+function fmtBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (b < 1024) return b + ' B';
+  if (b < 1024 * 1024) return (b / 1024).toFixed(0) + ' KB';
+  return (b / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+// =============================================================================
+// SCREEN WAKE LOCK MANAGER (PDF Viewer, Focus Timer, Active Mock Test)
+// =============================================================================
+const WakeLockManager = {
+  sentinel: null,
+  reasons: new Set(),
+  async acquire(reason) {
+    if (reason) this.reasons.add(reason);
+    if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    if (this.sentinel && !this.sentinel.released) return;
+    try {
+      this.sentinel = await navigator.wakeLock.request('screen');
+      this.sentinel.addEventListener('release', () => { this.sentinel = null; });
+    } catch (e) {}
+  },
+  async release(reason) {
+    if (reason) this.reasons.delete(reason);
+    if (this.reasons.size > 0) return;
+    if (this.sentinel) {
+      try { await this.sentinel.release(); } catch (e) {}
+      this.sentinel = null;
+    }
+  },
+  initVisibilityHook() {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (this.reasons.size > 0) this.acquire();
+        // Auto-check updates (6h cooldown) & check active exam real-clock expiry
+        if (activeExam) syncExamClock();
+        if (me) checkForAppUpdate(false);
+        // Gentle auto-pull cooldown check (6 min)
+        if (me && isCloud && db) {
+          const lastPull = Number(localStorage.getItem(LAST_PULL_KEY) || 0);
+          if (Date.now() - lastPull > AUTO_PULL_COOLDOWN_MS) {
+            softRefreshStudentProfileAndMeta();
+          }
+        }
+      }
+    });
+  }
+};
+WakeLockManager.initVisibilityHook();
+
+// =============================================================================
+// DEVICE IDENTITY (SINGLE-DEVICE LOGIN LOCK)
+// =============================================================================
+function getOrCreateDeviceInfo() {
+  let id = localStorage.getItem(DEVICE_ID_KEY);
+  if (!id) {
+    id = 'DEV-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+    try { localStorage.setItem(DEVICE_ID_KEY, id); } catch (e) {}
+  }
+  const ua = navigator.userAgent || '';
+  const isCap = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iOS' : /Windows/i.test(ua) ? 'Windows' : /Mac/i.test(ua) ? 'Mac' : 'Device';
+  const br = isCap ? 'App' : /Edg/i.test(ua) ? 'Edge' : /Chrome/i.test(ua) ? 'Chrome' : /Safari/i.test(ua) ? 'Safari' : /Firefox/i.test(ua) ? 'Firefox' : 'Browser';
+  return { id, label: `${os} • ${br}` };
+}
+
+// =============================================================================
+// IN-APP UPDATE CHECKER (version.json + GitHub Releases fallback)
+// =============================================================================
+function isCapacitorNative() {
+  return !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+}
+
+function parseSemver(v) {
+  const m = String(v || '').replace(/^v/i, '').match(/(\d+)\.(\d+)\.(\d+)/);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+}
+
+function isVersionNewer(remoteVer, localVer) {
+  if (!localVer || localVer === 'Web') return false;
+  const r = parseSemver(remoteVer);
+  const l = parseSemver(localVer);
+  for (let i = 0; i < 3; i++) {
+    if (r[i] > l[i]) return true;
+    if (r[i] < l[i]) return false;
+  }
+  return false;
+}
+
+async function checkForAppUpdate(manual = false) {
+  try {
+    const lastChk = Number(localStorage.getItem(UPDATE_CHECK_KEY) || 0);
+    if (!manual && Date.now() - lastChk < UPDATE_CHECK_COOLDOWN_MS) return;
+    localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now()));
+
+    let info = null;
+    try {
+      const url = isCapacitorNative() ? VERSION_JSON_URL : `./version.json?t=${Date.now()}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (res.ok) info = await res.json();
+    } catch (e) {}
+
+    if (!info) {
+      try {
+        const res = await fetch(GH_RELEASES_API, { cache: 'no-store' });
+        if (res.ok) {
+          const rel = await res.json();
+          const stuAsset = (rel.assets || []).find(a => /Student/i.test(a.name));
+          info = {
+            versionName: String(rel.tag_name || '').replace(/^v/i, ''),
+            notes: rel.name || '',
+            studentApkUrl: stuAsset ? stuAsset.browser_download_url : rel.html_url
+          };
+        }
+      } catch (e) {}
+    }
+
+    if (!info || !info.versionName) {
+      if (manual) showToast('Could not check updates right now.', 'warning');
+      return;
+    }
+
+    const remoteClean = String(info.versionName).replace(/^v/i, '');
+    const isNative = isCapacitorNative();
+    if (isNative && isVersionNewer(remoteClean, APP_VERSION)) {
+      availableUpdate = {
+        versionName: remoteClean,
+        notes: info.notes || 'Bug fixes & new features',
+        url: info.studentApkUrl || VERSION_JSON_URL
+      };
+      renderUpdateBanner();
+    } else if (!isNative && manual) {
+      availableUpdate = { versionName: remoteClean, notes: 'Refresh to load the latest web version.', url: '', isWeb: true };
+      renderUpdateBanner();
+    } else if (manual) {
+      showToast(`You're on the latest version (${APP_VERSION}) ✓`, 'success');
+    }
+  } catch (e) {
+    if (manual) showToast('Update check failed.', 'warning');
+  }
+}
+
+function dismissUpdateBanner() {
+  availableUpdate = null;
+  renderUpdateBanner();
+}
+
+function renderUpdateBanner() {
+  const root = document.getElementById('updateBannerRoot');
+  if (!root) return;
+  if (!availableUpdate) { root.innerHTML = ''; return; }
+  const u = availableUpdate;
+  root.innerHTML = `
+    <div class="mx-4 mt-3 p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center justify-between gap-2 animate-in">
+      <div class="min-w-0 text-xs">
+        <p class="font-extrabold text-indigo-800 dark:text-indigo-200">New Update Available (v${esc(u.versionName)})</p>
+        <p class="text-[11px] text-indigo-600 dark:text-indigo-300 truncate">${esc(u.notes || '')}</p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        ${u.isWeb
+          ? `<button onclick="window.location.reload()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Refresh</button>`
+          : `<a href="${esc(u.url)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Update APK</a>`}
+        <button onclick="dismissUpdateBanner()" class="p-1 text-slate-400 hover:text-slate-600" title="Dismiss">✕</button>
+      </div>
+    </div>`;
+}
+
+async function softRefreshStudentProfileAndMeta() {
+  if (!isCloud || !db || !session || !me) return;
+  localStorage.setItem(LAST_PULL_KEY, String(Date.now()));
+  try {
+    const snap = await db.collection('students').doc(session.mobile).get();
+    if (snap.exists && !snap.data().isDeleted) {
+      me = { ...snap.data(), mobile: snap.id };
+      renderPortal();
+    }
+  } catch (e) {}
+}
+
+async function manualRefreshStudentData() {
+  const now = Date.now();
+  if (now - lastManualRefreshAt < 15000) {
+    showToast('Already refreshed recently. Please wait a few seconds.', 'info');
+    return;
+  }
+  lastManualRefreshAt = now;
+  localStorage.setItem(LAST_PULL_KEY, String(now));
+  if (isCloud && db && me) {
+    attachRealtimeListeners();
+    showToast('Refreshed latest data ✓', 'success');
+  } else {
+    loadLocalShared();
+    renderPortal();
+    showToast('Local data refreshed ✓', 'success');
+  }
+}
+
 function loadLocalShared() {
   try {
     meta = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'meta') || JSON.stringify(meta));
@@ -356,6 +736,9 @@ function loadLocalShared() {
     const allSeats = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'seats') || '[]'));
     const allBanners = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'banners') || '[]'));
     const allNotices = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'notices') || '[]'));
+    const allSubjects = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'subjects') || '[]'));
+    const allTopics = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'topics') || '[]'));
+    const allDaily = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'daily_quizzes') || '[]'));
     const allTests = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'tests') || '[]'));
     const allAttempts = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'attempts') || '[]'));
     const allMaterials = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'materials') || '[]'));
@@ -369,9 +752,11 @@ function loadLocalShared() {
         .sort((a, b) => (Number(a.order ?? 99) - Number(b.order ?? 99)));
       notices = allNotices.filter(n => inMyBranch(n) && (!n.targetStudentId || n.targetStudentId === 'ALL' || n.targetStudentId === me.id))
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      subjects = allSubjects.filter(s => inMyBranch(s)).sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)));
+      topics = allTopics.filter(t => inMyBranch(t)).sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)));
+      dailyQuizzes = allDaily.filter(q => inMyBranch(q));
       tests = allTests.filter(t => t.published !== false && inMyBranch(t));
-      // Keep all sanitized attempts so both Branch-wise & Overall rankings work accurately
-      attempts = allAttempts.sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds||99999) - (b.timeTakenSeconds||99999)));
+      reduceAttemptsAnonymized(allAttempts);
       materials = allMaterials.filter(m => m.published !== false && inMyBranch(m));
       receipts = allReceipts.filter(r => r.studentId === me.id).sort((a, b) => (b.date||'').localeCompare(a.date||''));
       myRequests = allReqs.filter(r => r.studentId === me.id).sort((a, b) => (b.createdAt||0) - (a.createdAt||0));
@@ -392,9 +777,11 @@ function attachRealtimeListeners() {
     return;
   }
 
+  localStorage.setItem(LAST_PULL_KEY, String(Date.now()));
+  const myDevice = getOrCreateDeviceInfo();
   let firstNoticeLoad = true;
 
-  // 1. Watch ONLY my own student document (live renewal unlock + auto-logout if PIN reset/deleted)
+  // 1. Watch ONLY my own student document (live renewal unlock + auto-logout if PIN reset/deleted/device lock switched)
   unsubs.push(
     db.collection('students').doc(session.mobile).onSnapshot((doc) => {
       if (!doc.exists || doc.data().isDeleted) {
@@ -410,6 +797,12 @@ function attachRealtimeListeners() {
         handleLogout('Your account has been disabled by Admin.');
         return;
       }
+      // Single-Device Login Lock check
+      const lockOn = data.singleDeviceLockEnabled !== false;
+      if (lockOn && data.activeDeviceId && data.activeDeviceId !== myDevice.id) {
+        handleLogout(`You were signed out because your account is active on another device (${data.activeDeviceLabel || 'Another Device'}).`);
+        return;
+      }
       const wasExp = isExpired();
       me = data;
       if (wasExp && !isExpired()) showToast('Membership renewed! All study tools are unlocked ✓', 'success');
@@ -422,7 +815,7 @@ function attachRealtimeListeners() {
     db.collection('branches').onSnapshot((snap) => {
       branches = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() })));
       renderPortal();
-    })
+    }, () => {})
   );
 
   // 3. Branch Wi-Fi & rules (only my branch doc)
@@ -430,7 +823,7 @@ function attachRealtimeListeners() {
     db.collection('branch_wifi').doc(me.branchId).onSnapshot((doc) => {
       myWifi = doc.exists ? doc.data() : null;
       renderPortal();
-    })
+    }, () => {})
   );
 
   // 4. Sanitized own-branch seat map (no private info)
@@ -438,7 +831,7 @@ function attachRealtimeListeners() {
     db.collection('seat_map').where('branchId', '==', me.branchId).onSnapshot((snap) => {
       branchSeats = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() }))).sort((a, b) => a.id.localeCompare(b.id));
       if (currentTab === 'profile') renderPortal();
-    })
+    }, () => {})
   );
 
   // 4b. Active top slideshow banners/posters (strictly branch-isolated)
@@ -468,7 +861,31 @@ function attachRealtimeListeners() {
       firstNoticeLoad = false;
       notices = next;
       renderPortal();
-    })
+    }, () => {})
+  );
+
+  // 5b. Subject -> Topic hierarchy & Daily 5-Q Micro-Quizzes (graceful if rules pending deploy)
+  unsubs.push(
+    db.collection('subjects').onSnapshot((snap) => {
+      subjects = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() })))
+        .filter(s => inMyBranch(s))
+        .sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)));
+      if (currentTab === 'tests' || currentTab === 'study') renderPortal();
+    }, (err) => console.warn('subjects listener (deploy updated firestore.rules if denied):', err.message))
+  );
+  unsubs.push(
+    db.collection('topics').onSnapshot((snap) => {
+      topics = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() })))
+        .filter(t => inMyBranch(t))
+        .sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)));
+      if (currentTab === 'tests' || currentTab === 'study') renderPortal();
+    }, (err) => console.warn('topics listener:', err.message))
+  );
+  unsubs.push(
+    db.collection('daily_quizzes').onSnapshot((snap) => {
+      dailyQuizzes = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() }))).filter(q => inMyBranch(q));
+      if (currentTab === 'home') renderPortal();
+    }, (err) => console.warn('daily_quizzes listener:', err.message))
   );
 
   // 6. Branch-scoped published mock tests
@@ -476,24 +893,24 @@ function attachRealtimeListeners() {
     db.collection('tests').onSnapshot((snap) => {
       tests = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() }))).filter(t => t.published !== false && inMyBranch(t));
       if (currentTab === 'tests' || currentTab === 'home') renderPortal();
-    })
+    }, () => {})
   );
 
-  // 7. Live leaderboard (ALL sanitized attempts -> supports Branch-wise & Overall rank!)
+  // 7. Anonymized rank calculation ONLY (discards other students' names/PII immediately on arrival)
   unsubs.push(
     db.collection('test_attempts').onSnapshot((snap) => {
-      attempts = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() })))
-        .sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds||99999) - (b.timeTakenSeconds||99999)));
+      const raw = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      reduceAttemptsAnonymized(raw);
       if (currentTab === 'tests') renderPortal();
-    })
+    }, () => {})
   );
 
   // 8. Branch-scoped materials (PDFs, Notes, Explanation Videos)
   unsubs.push(
     db.collection('materials').onSnapshot((snap) => {
       materials = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() }))).filter(m => m.published !== false && inMyBranch(m));
-      if (currentTab === 'study' || currentTab === 'home') renderPortal();
-    })
+      if (currentTab === 'study' || currentTab === 'home' || currentTab === 'saved') renderPortal();
+    }, () => {})
   );
 
   // 9. Own Fee Receipts
@@ -501,7 +918,7 @@ function attachRealtimeListeners() {
     db.collection('receipts').where('studentId', '==', me.id).onSnapshot((snap) => {
       receipts = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() }))).sort((a, b) => (b.date||'').localeCompare(a.date||''));
       if (currentTab === 'profile') renderPortal();
-    })
+    }, () => {})
   );
 
   // 10. Own Desk Issues / Complaints (live status updates from Admin)
@@ -509,7 +926,7 @@ function attachRealtimeListeners() {
     db.collection('desk_requests').where('studentId', '==', me.id).onSnapshot((snap) => {
       myRequests = notDeleted(snap.docs.map(d => ({ id: d.id, ...d.data() }))).sort((a, b) => (b.createdAt||0) - (a.createdAt||0));
       if (currentTab === 'profile') renderPortal();
-    })
+    }, () => {})
   );
 
   // 11. Own Study Logs (cross-device streak & focus stats)
@@ -551,6 +968,10 @@ if (broadcast) {
       const updated = allStudents.find(s => normalizeMobile(s.mobile) === session.mobile);
       if (!updated) return handleLogout('Account removed by Admin.');
       if (updated.accessCode !== session.accessCode) return handleLogout('Your Access Code was updated by Admin. Sign in again.');
+      const myDevice = getOrCreateDeviceInfo();
+      if (updated.singleDeviceLockEnabled !== false && updated.activeDeviceId && updated.activeDeviceId !== myDevice.id) {
+        return handleLogout(`Signed out: account active on ${updated.activeDeviceLabel || 'another device'}.`);
+      }
       me = updated;
       loadLocalShared();
       renderPortal();
@@ -559,7 +980,7 @@ if (broadcast) {
 }
 
 // =============================================================================
-// AUTH: SIMPLE 2-FIELD LOGIN (Mobile + Access Code) & PERSISTENT SESSION
+// AUTH: SIMPLE 2-FIELD LOGIN + SINGLE-DEVICE LOCK + PERSISTENT SESSION
 // =============================================================================
 async function handleStudentLogin(ev) {
   ev.preventDefault();
@@ -576,7 +997,6 @@ async function handleStudentLogin(ev) {
   try {
     let studentDoc = null;
     if (isCloud && db) {
-      // Single-doc lookup by mobile (never downloads all students!)
       const snap = await db.collection('students').doc(mobile).get();
       if (snap.exists) studentDoc = { ...snap.data(), mobile: snap.id };
     } else {
@@ -588,8 +1008,65 @@ async function handleStudentLogin(ev) {
     if (studentDoc.isActiveAccount === false) throw new Error('This account is disabled. Please contact Admin.');
     if (String(studentDoc.accessCode || '') !== pin) throw new Error('Incorrect Access Code (PIN).');
 
+    // Single-Device Login Lock check (default ON unless explicitly turned off by Admin)
+    const myDevice = getOrCreateDeviceInfo();
+    const lockOn = studentDoc.singleDeviceLockEnabled !== false;
+    const policy = studentDoc.singleDevicePolicy || 'block'; // 'block' | 'auto_logout'
+    const now = Date.now();
+
+    if (lockOn && studentDoc.activeDeviceId && studentDoc.activeDeviceId !== myDevice.id) {
+      if (policy === 'block') {
+        // Best-effort log reset request for Admin visibility
+        if (isCloud && db) {
+          db.collection('students').doc(mobile).update({
+            deviceLockRequestedAt: now,
+            deviceLockRequestedLabel: myDevice.label,
+            updatedAt: now
+          }).catch(() => {});
+        } else {
+          const all = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]');
+          const idx = all.findIndex(s => normalizeMobile(s.mobile) === mobile);
+          if (idx >= 0) {
+            all[idx].deviceLockRequestedAt = now;
+            all[idx].deviceLockRequestedLabel = myDevice.label;
+            localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(all));
+            if (broadcast) broadcast.postMessage({ type: 'SSL_STUDENT_UPDATE', source: 'student', toast: `${studentDoc.name} requested a Device Lock reset.` });
+          }
+        }
+        throw new Error(`Already active on another device (${studentDoc.activeDeviceLabel || 'Another Phone'}). Ask Admin to reset your Device Lock.`);
+      }
+    }
+
+    // Bind this device
+    studentDoc.activeDeviceId = myDevice.id;
+    studentDoc.activeDeviceLabel = myDevice.label;
+    studentDoc.activeDeviceAt = now;
+    studentDoc.deviceLockRequestedAt = null;
+    studentDoc.lastActivityAt = now;
+    studentDoc.lastActivityType = 'login';
+
+    if (isCloud && db) {
+      db.collection('students').doc(mobile).update({
+        activeDeviceId: myDevice.id,
+        activeDeviceLabel: myDevice.label,
+        activeDeviceAt: now,
+        deviceLockRequestedAt: null,
+        lastActivityAt: now,
+        lastActivityType: 'login',
+        updatedAt: now
+      }).catch(e => console.warn('device bind skipped (update firestore.rules):', e.message));
+    } else {
+      const all = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]');
+      const idx = all.findIndex(s => normalizeMobile(s.mobile) === mobile);
+      if (idx >= 0) {
+        all[idx] = { ...all[idx], ...studentDoc };
+        localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(all));
+        if (broadcast) broadcast.postMessage({ type: 'SSL_STUDENT_UPDATE', source: 'student' });
+      }
+    }
+
     me = studentDoc;
-    session = { mobile, accessCode: pin, studentId: me.id, branchId: me.branchId };
+    session = { mobile, accessCode: pin, studentId: me.id, branchId: me.branchId, deviceId: myDevice.id };
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     enterPortal();
   } catch (e) {
@@ -603,8 +1080,11 @@ async function handleStudentLogin(ev) {
 function enterPortal() {
   document.getElementById('loginView').classList.add('hidden');
   document.getElementById('portalView').classList.remove('hidden');
+  refreshOfflinePdfMeta();
   attachRealtimeListeners();
+  restoreActiveExamIfAny();
   renderPortal();
+  checkForAppUpdate(false);
 }
 
 function handleLogout(reason = '') {
@@ -613,9 +1093,14 @@ function handleLogout(reason = '') {
   if (bannerAutoTimer) { clearInterval(bannerAutoTimer); bannerAutoTimer = null; }
   if (focusState.intervalId) { clearInterval(focusState.intervalId); focusState.intervalId = null; }
   focusState.running = false; focusState.fullscreen = false;
+  closePdfViewer();
+  WakeLockManager.release('focus');
+  WakeLockManager.release('exam');
+  WakeLockManager.release('pdf');
   const ov = document.getElementById('focusOverlay');
   if (ov) ov.classList.add('hidden');
   activeExam = null;
+  localStorage.removeItem(ACTIVE_EXAM_KEY);
   session = null;
   me = null;
   localStorage.removeItem(SESSION_KEY);
@@ -635,39 +1120,80 @@ async function restoreSession() {
     if (!raw) return;
     session = JSON.parse(raw);
     if (!session || !session.mobile || !session.accessCode) return;
+    const myDevice = getOrCreateDeviceInfo();
     if (isCloud && db) {
       const snap = await db.collection('students').doc(session.mobile).get();
       if (!snap.exists || snap.data().isDeleted || String(snap.data().accessCode) !== String(session.accessCode) || snap.data().isActiveAccount === false) {
         handleLogout('Session expired. Please sign in again.');
         return;
       }
-      me = { ...snap.data(), mobile: snap.id };
+      const d = { ...snap.data(), mobile: snap.id };
+      if (d.singleDeviceLockEnabled !== false && d.activeDeviceId && d.activeDeviceId !== myDevice.id) {
+        handleLogout(`Account active on another device (${d.activeDeviceLabel || 'Another Phone'}). Ask Admin to reset Device Lock.`);
+        return;
+      }
+      me = d;
     } else {
       const list = notDeleted(JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]'));
       const found = list.find(s => normalizeMobile(s.mobile) === session.mobile && String(s.accessCode) === String(session.accessCode));
       if (!found) { handleLogout(); return; }
+      if (found.singleDeviceLockEnabled !== false && found.activeDeviceId && found.activeDeviceId !== myDevice.id) {
+        handleLogout(`Account active on another device (${found.activeDeviceLabel || 'Another Phone'}).`);
+        return;
+      }
       me = found;
     }
     enterPortal();
   } catch (e) { console.warn('Session restore:', e); }
 }
 
+// Record gentle student activity ping (helps Admin 3-5 day absence alert avoid false positives)
+function recordStudentActivity(activityType = 'study') {
+  if (!me) return;
+  const now = Date.now();
+  me.lastActivityAt = now;
+  me.lastActivityType = activityType;
+  if (isCloud && db && session) {
+    db.collection('students').doc(session.mobile).update({
+      lastActivityAt: now,
+      lastActivityType: activityType,
+      updatedAt: now
+    }).catch(() => {});
+  } else {
+    try {
+      const all = JSON.parse(localStorage.getItem(SHARED_PREFIX + 'students') || '[]');
+      const idx = all.findIndex(s => normalizeMobile(s.mobile) === normalizeMobile(me.mobile));
+      if (idx >= 0) {
+        all[idx].lastActivityAt = now;
+        all[idx].lastActivityType = activityType;
+        localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(all));
+      }
+    } catch (e) {}
+  }
+}
+
 // =============================================================================
-// NAVIGATION & RENDER
+// NAVIGATION, BACK BUTTON HANDLER & RENDER
 // =============================================================================
 const TABS = [
   { id: 'home', label: 'Home', icon: 'home' },
   { id: 'focus', label: 'Focus', icon: 'timer' },
   { id: 'tests', label: 'Tests', icon: 'clipboard-list' },
   { id: 'study', label: 'PDFs', icon: 'file-text' },
-  { id: 'notices', label: 'Alerts', icon: 'bell' },
+  { id: 'saved', label: 'Saved', icon: 'bookmark' },
   { id: 'profile', label: 'Profile', icon: 'user' }
 ];
 
 function switchTab(id) {
   if (activeExam) {
-    if (!confirm('Leave the running test? Unsubmitted answers will be lost.')) return;
-    clearInterval(examTimer); examTimer = null; activeExam = null;
+    openLeaveExamConfirm(() => {
+      clearInterval(examTimer); examTimer = null; activeExam = null;
+      localStorage.removeItem(ACTIVE_EXAM_KEY);
+      WakeLockManager.release('exam');
+      currentTab = id;
+      renderPortal();
+    });
+    return;
   }
   currentTab = id;
   if (id === 'notices') {
@@ -676,6 +1202,56 @@ function switchTab(id) {
   }
   renderPortal();
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+// Unified Android hardware/gesture Back Button handler (called by MainActivity & @capacitor/app)
+window.__sslHandleBackButton = function() {
+  if (activePdfState) { closePdfViewer(); return 'handled'; }
+  if (focusState && focusState.fullscreen) { toggleFocusFullscreen(false); return 'handled'; }
+  const modalOpen = document.querySelector('#modalRoot .fixed');
+  if (modalOpen) { closeModal(); return 'handled'; }
+  if (activeExam) {
+    if (examPaletteOpen) { examPaletteOpen = false; renderPortal(); return 'handled'; }
+    openLeaveExamConfirm(() => {
+      clearInterval(examTimer); examTimer = null; activeExam = null;
+      localStorage.removeItem(ACTIVE_EXAM_KEY);
+      WakeLockManager.release('exam');
+      renderPortal();
+    });
+    return 'handled';
+  }
+  if (currentTab === 'tests' && testNav.level !== 'subjects') {
+    if (testNav.level === 'items') { testNav.level = 'topics'; testNav.topicId = null; }
+    else { testNav.level = 'subjects'; testNav.subjectId = null; }
+    renderPortal();
+    return 'handled';
+  }
+  if (currentTab === 'study' && studyNav.level !== 'subjects') {
+    if (studyNav.level === 'items') { studyNav.level = 'topics'; studyNav.topicId = null; }
+    else { studyNav.level = 'subjects'; studyNav.subjectId = null; }
+    renderPortal();
+    return 'handled';
+  }
+  if (currentTab !== 'home') {
+    currentTab = 'home';
+    renderPortal();
+    return 'handled';
+  }
+  return 'none';
+};
+
+function initCapacitorBackButton() {
+  try {
+    const appPlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if (appPlugin && typeof appPlugin.addListener === 'function') {
+      appPlugin.addListener('backButton', () => {
+        const res = window.__sslHandleBackButton();
+        if (res !== 'handled' && typeof appPlugin.minimizeApp === 'function') {
+          appPlugin.minimizeApp();
+        }
+      });
+    }
+  } catch (e) {}
 }
 
 function renderPortal() {
@@ -721,6 +1297,7 @@ function renderPortal() {
       case 'focus': stopBannerAuto(); main.innerHTML = viewFocus(); break;
       case 'tests': stopBannerAuto(); main.innerHTML = viewTests(); break;
       case 'study': stopBannerAuto(); main.innerHTML = viewStudy(); break;
+      case 'saved': stopBannerAuto(); main.innerHTML = viewSaved(); break;
       case 'notices': stopBannerAuto(); main.innerHTML = viewNotices(); break;
       case 'profile': stopBannerAuto(); main.innerHTML = viewProfile(); break;
     }
@@ -893,6 +1470,7 @@ function startFocusSession(openFull = true) {
   }
   if (focusState.intervalId) clearInterval(focusState.intervalId);
   focusState.intervalId = setInterval(tickFocusTimer, 1000);
+  WakeLockManager.acquire('focus');
   if (openFull) {
     focusState.fullscreen = true;
     renderFocusOverlay();
@@ -953,6 +1531,7 @@ function toggleFocusFullscreen(show) {
 function endFocusSession() {
   if (!focusState.running) return;
   if (focusState.intervalId) { clearInterval(focusState.intervalId); focusState.intervalId = null; }
+  WakeLockManager.release('focus');
   let loggedMins = 0;
   if (focusState.phase === 'focus') {
     const elapsedSec = focusState.preset === 'stopwatch' ? focusState.sec : Math.max(0, focusState.totalSec - focusState.sec);
@@ -975,7 +1554,8 @@ function endFocusSession() {
 }
 
 async function logCompletedStudySession(durationMinutes, mode, label) {
-  if (!me || durationMinutes < 1) return;
+  if (!me || durationMinutes < 0) return;
+  recordStudentActivity(mode === 'daily-quiz' ? 'daily_quiz' : 'focus');
   const entry = {
     id: uid('STY'),
     studentId: me.id,
@@ -1117,11 +1697,314 @@ function viewFocus() {
 // =============================================================================
 // VIEW: HOME (Banner Slideshow + Digital ID Card + Streak + Quick Actions + Wi-Fi)
 // =============================================================================
+// =============================================================================
+// SUBJECT -> TOPIC HIERARCHY HELPER (Backward Compatible, Branch Isolated)
+// =============================================================================
+const UNCATEGORIZED_SUB_ID = '__UNCATEGORIZED__';
+const UNCATEGORIZED_TOP_ID = '__GENERAL__';
+
+function getItemSubjectInfo(item) {
+  const s = item.subjectId ? subjects.find(x => x.id === item.subjectId && !x.isDeleted) : null;
+  if (s) return { id: s.id, name: s.name, sortOrder: Number(s.sortOrder ?? 99) };
+  if (item.subjectName && item.subjectId) return { id: item.subjectId, name: item.subjectName, sortOrder: 90 };
+  // Legacy fallback: group cleanly by free-text subject if present, else General / Uncategorized
+  const legacy = String(item.subject || '').trim();
+  if (legacy && legacy.toLowerCase() !== 'general' && legacy.toLowerCase() !== 'uncategorized') {
+    return { id: '__LEGACY__' + legacy.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name: legacy, sortOrder: 95 };
+  }
+  return { id: UNCATEGORIZED_SUB_ID, name: 'General / Uncategorized', sortOrder: 999 };
+}
+
+function getItemTopicInfo(item, subInfo) {
+  const t = item.topicId ? topics.find(x => x.id === item.topicId && !x.isDeleted) : null;
+  if (t) return { id: t.id, name: t.name, sortOrder: Number(t.sortOrder ?? 99) };
+  if (item.topicName && item.topicId) return { id: item.topicId, name: item.topicName, sortOrder: 90 };
+  return { id: UNCATEGORIZED_TOP_ID + '_' + subInfo.id, name: 'General / Uncategorized', sortOrder: 999 };
+}
+
+function buildHierarchy(items, moduleType = 'mock') {
+  const subMap = new Map();
+  (items || []).forEach(item => {
+    const sInfo = getItemSubjectInfo(item);
+    const tInfo = getItemTopicInfo(item, sInfo);
+    if (!subMap.has(sInfo.id)) {
+      subMap.set(sInfo.id, { id: sInfo.id, name: sInfo.name, sortOrder: sInfo.sortOrder, topics: new Map(), itemCount: 0 });
+    }
+    const subNode = subMap.get(sInfo.id);
+    if (!subNode.topics.has(tInfo.id)) {
+      subNode.topics.set(tInfo.id, { id: tInfo.id, name: tInfo.name, sortOrder: tInfo.sortOrder, items: [] });
+    }
+    subNode.topics.get(tInfo.id).items.push(item);
+    subNode.itemCount++;
+  });
+  return Array.from(subMap.values())
+    .filter(s => s.itemCount > 0)
+    .sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name))
+    .map(s => ({
+      ...s,
+      topics: Array.from(s.topics.values())
+        .filter(t => t.items.length > 0)
+        .sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name))
+    }));
+}
+
+function jumpToPdfTopic(subjectId, topicId, topicName = '') {
+  currentTab = 'study';
+  matFilter = 'all';
+  if (topicId || topicName) {
+    // Try exact topic match in material hierarchy first, else fall back to search filter
+    const hier = buildHierarchy(materials, 'pdf');
+    const foundSub = hier.find(s => s.id === subjectId || s.topics.some(t => t.id === topicId || (topicName && t.name.toLowerCase() === topicName.toLowerCase())));
+    if (foundSub) {
+      const foundTop = foundSub.topics.find(t => t.id === topicId || (topicName && t.name.toLowerCase() === topicName.toLowerCase()));
+      studyNav = foundTop
+        ? { level: 'items', subjectId: foundSub.id, topicId: foundTop.id, search: '' }
+        : { level: 'topics', subjectId: foundSub.id, topicId: null, search: '' };
+    } else {
+      studyNav = { level: 'subjects', subjectId: null, topicId: null, search: topicName || '' };
+    }
+  } else {
+    studyNav = { level: 'subjects', subjectId: null, topicId: null, search: '' };
+  }
+  closeModal();
+  renderPortal();
+}
+
+// =============================================================================
+// BOOKMARKS / REVISE LATER HELPERS
+// =============================================================================
+function saveBookmarks() {
+  try { localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(bookmarks)); } catch (e) {}
+}
+
+function isPdfBookmarked(id) { return bookmarks.pdfIds.includes(id); }
+
+function togglePdfBookmark(id, fromViewer = false) {
+  if (isPdfBookmarked(id)) {
+    bookmarks.pdfIds = bookmarks.pdfIds.filter(x => x !== id);
+    showToast('Removed from Saved PDFs.', 'info');
+  } else {
+    bookmarks.pdfIds.unshift(id);
+    showToast('Saved for later revision ★', 'success');
+  }
+  saveBookmarks();
+  if (fromViewer && activePdfState) {
+    const btn = document.getElementById('pdfViewerBmBtn');
+    if (btn) btn.innerHTML = isPdfBookmarked(id) ? '★ Saved' : '☆ Save';
+  }
+  if (currentTab === 'study' || currentTab === 'saved') renderPortal();
+}
+
+function isQuestionBookmarked(text) { return bookmarks.questions.some(q => q.text === text); }
+
+function toggleQuestionBookmarkObj(qObj) {
+  if (!qObj || !qObj.text) return;
+  const idx = bookmarks.questions.findIndex(q => q.text === qObj.text);
+  if (idx >= 0) {
+    bookmarks.questions.splice(idx, 1);
+    showToast('Question bookmark removed.', 'info');
+  } else {
+    bookmarks.questions.unshift({
+      id: qObj.id || uid('BQM'),
+      text: qObj.text,
+      options: qObj.options || [],
+      correctIndex: Number(qObj.correctIndex || 0),
+      explanation: qObj.explanation || '',
+      topicName: qObj.topicName || '',
+      testTitle: qObj.testTitle || '',
+      savedAt: Date.now()
+    });
+    bookmarks.questions = bookmarks.questions.slice(0, 150);
+    showToast('Question bookmarked for revision ★', 'success');
+  }
+  saveBookmarks();
+}
+
+function toggleExamQuestionBookmark(i) {
+  if (!activeExam) return;
+  const q = activeExam.test.questions[i];
+  if (!q) return;
+  toggleQuestionBookmarkObj({ ...q, testTitle: activeExam.test.title });
+  renderPortal();
+}
+
+function toggleMistakeBookmark(idx) {
+  const m = mistakes[idx];
+  if (!m) return;
+  toggleQuestionBookmarkObj({ text: m.text, options: m.options, correctIndex: m.correctIndex, explanation: m.explanation, topicName: m.topicName || '', testTitle: m.testTitle });
+  openMistakeNotebook(mistakeFilter, mistakeTopicFilter);
+}
+
+// =============================================================================
+// EXAM / VIEWER PREFERENCES (Shared Eye-Comfort Dark Mode + CBT Font Scale)
+// =============================================================================
+function saveExamPrefs() {
+  try { localStorage.setItem(EXAM_PREFS_KEY, JSON.stringify(examPrefs)); } catch (e) {}
+}
+
+function toggleEyeComfort() {
+  examPrefs.eyeComfort = !examPrefs.eyeComfort;
+  saveExamPrefs();
+  if (activePdfState) {
+    const shell = document.getElementById('pdfViewerShell');
+    const cWrap = document.getElementById('pdfCanvasContainer');
+    if (shell) shell.classList.toggle('eye-comfort-surface', examPrefs.eyeComfort);
+    if (cWrap) cWrap.classList.toggle('eye-comfort-canvas', examPrefs.eyeComfort);
+    const btn = document.getElementById('pdfEyeBtn');
+    if (btn) btn.className = `px-2 py-1 rounded-lg text-[11px] font-bold ${examPrefs.eyeComfort ? 'bg-amber-400 text-slate-900' : 'bg-white/15 text-white'}`;
+  }
+  if (activeExam) renderPortal();
+}
+
+function adjustCbtFont(delta) {
+  examPrefs.fontScale = Math.max(-1, Math.min(2, Number(examPrefs.fontScale || 0) + delta));
+  saveExamPrefs();
+  if (activeExam) renderPortal();
+}
+
+function getCbtFontClass() {
+  return examPrefs.fontScale <= -1 ? 'cbt-font-sm' : examPrefs.fontScale === 1 ? 'cbt-font-lg' : examPrefs.fontScale >= 2 ? 'cbt-font-xl' : 'cbt-font-md';
+}
+
+// =============================================================================
+// DAILY 5-QUESTION MICRO-QUIZ (Branch-Filtered, Feeds Focus Streak)
+// =============================================================================
+function getTodayDailyQuiz() {
+  const today = todayIST();
+  const scheduled = dailyQuizzes.find(q => q.date === today && (q.questions || []).length > 0);
+  if (scheduled) return { ...scheduled, isAuto: false };
+  // Auto-pick 5 Current Affairs / GK / random questions from branch tests when none scheduled
+  const pool = [];
+  tests.forEach(t => {
+    (t.questions || []).forEach(q => {
+      if (q && q.text && Array.isArray(q.options) && q.options.length >= 2) {
+        pool.push({ ...q, sourceTitle: t.title, sourceSubject: t.subject || '' });
+      }
+    });
+  });
+  if (!pool.length) return null;
+  // Prioritize Current Affairs / GK deterministically per day
+  const prioritized = [...pool].sort((a, b) => {
+    const aCA = /current|gk|rajasthan|general/i.test(`${a.sourceSubject} ${a.subject||''} ${a.sourceTitle}`) ? 0 : 1;
+    const bCA = /current|gk|rajasthan|general/i.test(`${b.sourceSubject} ${b.subject||''} ${b.sourceTitle}`) ? 0 : 1;
+    if (aCA !== bCA) return aCA - bCA;
+    return hashSid(today + a.text).localeCompare(hashSid(today + b.text));
+  });
+  const picked = prioritized.slice(0, Math.min(5, prioritized.length));
+  return {
+    id: 'AUTO-DQ-' + today,
+    date: today,
+    title: 'Daily 5-Q Quick Revision',
+    questions: picked,
+    isAuto: true
+  };
+}
+
+function openDailyQuizModal() {
+  if (isExpired()) return showToast('Renew your membership to unlock Daily Micro-Quiz.', 'warning');
+  const today = todayIST();
+  const quiz = getTodayDailyQuiz();
+  if (!quiz) return showToast('No quiz questions available yet.', 'info');
+  const doneRec = dailyQuizDone[today];
+
+  if (doneRec) {
+    openDailyQuizResultModal(quiz, doneRec);
+    return;
+  }
+
+  activeDailyQuiz = { quiz, idx: 0, answers: {} };
+  renderDailyQuizStep();
+}
+
+function renderDailyQuizStep() {
+  if (!activeDailyQuiz) return;
+  const { quiz, idx, answers } = activeDailyQuiz;
+  const qs = quiz.questions;
+  const q = qs[idx];
+  const picked = answers[idx];
+
+  openModal(`${quiz.title} (${idx + 1}/${qs.length})`, `
+    <div class="space-y-4 text-xs">
+      <div class="flex items-center justify-between text-[11px] text-slate-500">
+        <span>${quiz.isAuto ? 'Auto-picked CA/GK' : 'Admin Scheduled'}</span>
+        <span>${fmtDate(quiz.date)}</span>
+      </div>
+      <div class="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+        <div class="h-full bg-indigo-600 transition-all" style="width:${((idx + 1) / qs.length) * 100}%"></div>
+      </div>
+      <p class="text-sm font-bold leading-relaxed">${idx + 1}. ${esc(q.text)}</p>
+      <div class="space-y-2">
+        ${q.options.map((opt, oi) => `
+          <button onclick="activeDailyQuiz.answers[${idx}]=${oi};renderDailyQuizStep()" class="w-full text-left p-3 rounded-xl border font-semibold flex items-center gap-2.5 ${picked===oi ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'}">
+            <span class="w-6 h-6 rounded-full border flex items-center justify-center text-[10px] font-bold shrink-0 ${picked===oi?'bg-indigo-600 text-white border-indigo-600':''}">${String.fromCharCode(65+oi)}</span>
+            <span>${esc(opt)}</span>
+          </button>
+        `).join('')}
+      </div>
+      <div class="flex gap-2 pt-2">
+        <button ${idx===0?'disabled':''} onclick="activeDailyQuiz.idx--;renderDailyQuizStep()" class="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 disabled:opacity-40 font-bold">Prev</button>
+        ${idx < qs.length - 1
+          ? `<button onclick="activeDailyQuiz.idx++;renderDailyQuizStep()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white font-bold">Next →</button>`
+          : `<button onclick="submitDailyQuiz()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white font-bold">Finish & Count Streak 🔥</button>`}
+      </div>
+    </div>
+  `);
+}
+
+function submitDailyQuiz() {
+  if (!activeDailyQuiz) return;
+  const { quiz, answers } = activeDailyQuiz;
+  const today = todayIST();
+  let score = 0;
+  quiz.questions.forEach((q, i) => {
+    if (Number(answers[i]) === Number(q.correctIndex)) score++;
+  });
+  const doneRec = { quizId: quiz.id, score, total: quiz.questions.length, answers, completedAt: Date.now() };
+  dailyQuizDone[today] = doneRec;
+  try { localStorage.setItem(DAILY_QUIZ_KEY, JSON.stringify(dailyQuizDone)); } catch (e) {}
+  activeDailyQuiz = null;
+  // Counts directly toward the student's existing Focus Streak!
+  logCompletedStudySession(3, 'daily-quiz', `Daily 5-Q Micro-Quiz (${score}/${quiz.questions.length})`);
+  showToast(`Daily Quiz done: ${score}/${quiz.questions.length} • Streak updated 🔥`, 'success');
+  openDailyQuizResultModal(quiz, doneRec);
+  renderPortal();
+}
+
+function openDailyQuizResultModal(quiz, doneRec) {
+  openModal(`Daily Quiz Result — ${doneRec.score}/${doneRec.total}`, `
+    <div class="space-y-3 text-xs">
+      <div class="p-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-center">
+        <p class="text-[11px] uppercase tracking-widest opacity-80">Today's Micro-Quiz Completed ✓</p>
+        <p class="text-2xl font-extrabold mt-1">${doneRec.score} / ${doneRec.total}</p>
+        <p class="text-[11px] opacity-90 mt-1">Added to your Daily Focus Streak 🔥</p>
+      </div>
+      <div class="space-y-2 max-h-72 overflow-y-auto">
+        ${(quiz.questions || []).map((q, i) => {
+          const picked = doneRec.answers ? doneRec.answers[i] : undefined;
+          const ok = Number(picked) === Number(q.correctIndex);
+          return `
+            <div class="p-3 rounded-xl border ${ok ? 'border-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/20' : 'border-rose-300 bg-rose-50/50 dark:bg-rose-950/20'} space-y-1">
+              <p class="font-bold">${i+1}. ${esc(q.text)}</p>
+              <p class="text-[11px]"><b>Correct:</b> ${esc(q.options[q.correctIndex])}</p>
+              ${picked !== undefined && !ok ? `<p class="text-[11px] text-rose-600"><b>Yours:</b> ${esc(q.options[picked])}</p>` : ''}
+              ${q.explanation ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">💡 ${esc(q.explanation)}</p>` : ''}
+            </div>`;
+        }).join('')}
+      </div>
+    </div>
+  `);
+}
+
+// =============================================================================
+// VIEW: HOME (Banner Slideshow + Digital ID Card + Daily Quiz + Streak + Wi-Fi)
+// =============================================================================
 function viewHome() {
   const info = getMembershipInfo();
   const locked = isExpired();
   const stats = computeStudyStats();
   const dueAmt = Math.max(0, Number((me && me.dueAmount) || 0));
+  const todayQuiz = getTodayDailyQuiz();
+  const todayQuizRes = dailyQuizDone[todayIST()];
   return `
     ${renderBannerCarouselHTML()}
 
@@ -1173,6 +2056,24 @@ function viewHome() {
       </div>
       <button onclick="switchTab('focus')" class="px-3.5 py-2 rounded-xl bg-white text-orange-600 text-xs font-extrabold shrink-0">Focus Mode</button>
     </div>
+
+    ${(!locked && todayQuiz) ? `
+      <!-- Daily 5-Q Micro-Quiz Compact Card -->
+      <div class="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-sm">
+        <div class="min-w-0 flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+            <i data-lucide="zap" class="w-5 h-5"></i>
+          </div>
+          <div class="min-w-0 text-xs">
+            <p class="font-extrabold truncate">Daily 5-Q Micro-Quiz</p>
+            <p class="text-[11px] text-slate-500 truncate">${todayQuizRes ? `Done today: ${todayQuizRes.score}/${todayQuizRes.total} ✓ • Streak counted` : `${todayQuiz.questions.length} quick Qs • Boost your streak!`}</p>
+          </div>
+        </div>
+        <button onclick="openDailyQuizModal()" class="px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 ${todayQuizRes ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-indigo-600 hover:bg-indigo-700 text-white'}">
+          ${todayQuizRes ? 'View Result' : 'Start Quiz'}
+        </button>
+      </div>
+    ` : ''}
 
     <!-- Quick Stats -->
     <div class="grid grid-cols-3 gap-2.5">
@@ -1227,120 +2128,378 @@ function viewHome() {
 }
 
 // =============================================================================
-// VIEW: MOCK TESTS, LIVE RANK, LEADERBOARD & AUTO MISTAKE NOTEBOOK
+// VIEW: MOCK TESTS (Subject->Topic Drill-Down + Own Rank ONLY + Weak-Topic Analysis)
 // =============================================================================
-function viewTests() {
-  const locked = isExpired();
-  if (locked) return lockedCard('Mock Tests & Leaderboards');
-
-  const myAttempts = attempts.filter(a => a.studentId === me.id);
+function renderTestCardHTML(t) {
+  const done = myAttempts.filter(a => a.testId === t.id);
+  const now = Date.now();
+  const isFixed = t.mode === 'fixed';
+  const beforeStart = isFixed && t.startDate && now < new Date(t.startDate).getTime();
+  const afterEnd = isFixed && t.endDate && now > new Date(t.endDate).getTime();
+  const best = done.length ? done.reduce((b, x) => x.totalMarks > b.totalMarks ? x : b, done[0]) : null;
+  const sInfo = getItemSubjectInfo(t);
+  const tInfo = getItemTopicInfo(t, sInfo);
   return `
-    <div class="flex items-center justify-between">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
+      <div>
+        <div class="flex flex-wrap gap-1.5 mb-1">
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(isFixed ? 'Fixed-Time' : 'Anytime')}</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800">${(t.questions||[]).length} Qs • ${t.durationMinutes}m</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">+${t.marksPerQuestion} / -${t.negativeMarking}</span>
+          ${best ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Best: ${best.totalMarks}/${best.maxMarks}</span>` : ''}
+        </div>
+        <h3 class="font-bold text-sm">${esc(t.title)}</h3>
+        <p class="text-[11px] text-slate-500 mt-0.5">${esc(sInfo.name)} › ${esc(tInfo.name)}</p>
+      </div>
+      <div class="flex gap-2">
+        <button ${beforeStart || afterEnd ? 'disabled' : ''} onclick="startExam('${esc(t.id)}')" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold">
+          ${beforeStart ? 'Opens Soon' : afterEnd ? 'Window Closed' : done.length ? 'Re-Attempt Test' : 'Start Test'}
+        </button>
+        ${best ? `<button onclick="openScorecard(myAttempts.find(a=>a.id==='${esc(best.id)}'))" class="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">My Result</button>` : ''}
+      </div>
+    </div>`;
+}
+
+function viewTests() {
+  if (isExpired()) return lockedCard('Mock Tests & Performance');
+
+  const hier = buildHierarchy(tests, 'mock');
+  const q = (testNav.search || '').trim().toLowerCase();
+  const curSub = hier.find(s => s.id === testNav.subjectId) || null;
+  const curTop = curSub ? curSub.topics.find(t => t.id === testNav.topicId) : null;
+  if (testNav.level === 'topics' && !curSub) { testNav.level = 'subjects'; testNav.subjectId = null; }
+  if (testNav.level === 'items' && !curTop) { testNav.level = curSub ? 'topics' : 'subjects'; testNav.topicId = null; }
+
+  const overallTopicStats = computeOverallWeakTopics();
+  let bodyHTML = '';
+
+  if (q) {
+    const matched = tests.filter(t => {
+      const si = getItemSubjectInfo(t);
+      const ti = getItemTopicInfo(t, si);
+      return `${t.title} ${si.name} ${ti.name} ${t.subject||''}`.toLowerCase().includes(q);
+    });
+    bodyHTML = `<div class="space-y-3">${matched.map(renderTestCardHTML).join('') || `<p class="text-xs text-slate-500 text-center py-6">No tests matched "${esc(testNav.search)}".</p>`}</div>`;
+  } else if (testNav.level === 'subjects') {
+    bodyHTML = `
+      <div class="grid sm:grid-cols-2 gap-3">
+        ${hier.map(s => {
+          const allItems = s.topics.flatMap(t => t.items);
+          const attemptedCnt = allItems.filter(it => myAttempts.some(a => a.testId === it.id)).length;
+          return `
+            <button onclick="testNav={level:'topics',subjectId:'${esc(s.id)}',topicId:null,search:''};renderPortal()" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 rounded-2xl p-4 text-left transition space-y-2">
+              <div class="flex items-start justify-between gap-2">
+                <div class="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0"><i data-lucide="folder" class="w-5 h-5"></i></div>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">${attemptedCnt}/${s.itemCount} Done</span>
+              </div>
+              <h3 class="font-extrabold text-sm leading-snug">${esc(s.name)}</h3>
+              <p class="text-[11px] text-slate-500">${s.topics.length} Topic${s.topics.length===1?'':'s'} • ${s.itemCount} Test${s.itemCount===1?'':'s'}</p>
+            </button>`;
+        }).join('') || `<p class="text-xs text-slate-500 col-span-full text-center py-8">No active tests for your branch right now.</p>`}
+      </div>`;
+  } else if (testNav.level === 'topics' && curSub) {
+    bodyHTML = `
+      <div class="grid sm:grid-cols-2 gap-3">
+        ${curSub.topics.map(t => {
+          const doneCnt = t.items.filter(it => myAttempts.some(a => a.testId === it.id)).length;
+          const allDone = doneCnt === t.items.length && doneCnt > 0;
+          return `
+            <button onclick="testNav={level:'items',subjectId:'${esc(curSub.id)}',topicId:'${esc(t.id)}',search:''};renderPortal()" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 rounded-2xl p-4 text-left transition flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <h4 class="font-bold text-sm truncate">${esc(t.name)}</h4>
+                <p class="text-[11px] text-slate-500 mt-0.5">${t.items.length} Mock Test${t.items.length===1?'':'s'} • ${doneCnt} attempted</p>
+              </div>
+              <span class="px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${allDone ? 'bg-emerald-100 text-emerald-700' : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'}">${allDone ? 'Done ✓' : 'Open →'}</span>
+            </button>`;
+        }).join('')}
+      </div>`;
+  } else if (testNav.level === 'items' && curTop) {
+    bodyHTML = `<div class="space-y-3">${curTop.items.map(renderTestCardHTML).join('')}</div>`;
+  }
+
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="font-extrabold text-base">CBT Mock Tests</h2>
-      <button onclick="openMistakeNotebook()" class="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 text-xs font-bold">Mistake Notebook (${mistakes.filter(m=>!m.revised).length})</button>
+      <button onclick="openMistakeNotebook('pending','ALL')" class="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 text-xs font-bold">Mistake Notebook (${mistakes.filter(m=>!m.revised).length})</button>
     </div>
 
-    <div class="space-y-3">
-      ${tests.map(t => {
-        const done = myAttempts.filter(a => a.testId === t.id);
-        const now = Date.now();
-        const isFixed = t.mode === 'fixed';
-        const beforeStart = isFixed && t.startDate && now < new Date(t.startDate).getTime();
-        const afterEnd = isFixed && t.endDate && now > new Date(t.endDate).getTime();
-        return `
-          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-            <div>
-              <div class="flex flex-wrap gap-1.5 mb-1">
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(isFixed ? 'Fixed-Time' : 'Anytime')}</span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800">${(t.questions||[]).length} Qs • ${t.durationMinutes}m</span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">+${t.marksPerQuestion} / -${t.negativeMarking}</span>
-              </div>
-              <h3 class="font-bold text-sm">${esc(t.title)}</h3>
-              <p class="text-[11px] text-slate-500 mt-0.5">${esc(t.subject || '')}${done.length ? ` • Best: ${Math.max(...done.map(d => d.totalMarks))}/${done[0].maxMarks}` : ''}</p>
-            </div>
-            <div class="flex gap-2">
-              <button ${beforeStart || afterEnd ? 'disabled' : ''} onclick="startExam('${esc(t.id)}')" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold">
-                ${beforeStart ? 'Opens Soon' : afterEnd ? 'Window Closed' : done.length ? 'Re-Attempt Test' : 'Start Test'}
-              </button>
-              <button onclick="openLeaderboard('${esc(t.id)}')" class="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Ranks</button>
-            </div>
-          </div>`;
-      }).join('') || `<p class="text-xs text-slate-500 text-center py-8">No active tests for your branch right now.</p>`}
+    <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-500">
+      <button onclick="testNav={level:'subjects',subjectId:null,topicId:null,search:''};renderPortal()" class="hover:text-indigo-600 ${testNav.level==='subjects'&&!q?'text-indigo-600':''}">Subjects</button>
+      ${curSub && !q ? `<span>/</span><button onclick="testNav={level:'topics',subjectId:'${esc(curSub.id)}',topicId:null,search:''};renderPortal()" class="hover:text-indigo-600 ${testNav.level==='topics'?'text-indigo-600':''}">${esc(curSub.name)}</button>` : ''}
+      ${curTop && !q ? `<span>/</span><span class="text-indigo-600">${esc(curTop.name)}</span>` : ''}
     </div>
+
+    <input value="${esc(testNav.search)}" oninput="testNav.search=this.value;renderPortal()" placeholder="Search subjects, topics, or mock tests..."
+      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+
+    ${bodyHTML}
+
+    ${overallTopicStats.length ? `
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
+        <h3 class="font-bold text-sm flex items-center gap-2"><i data-lucide="target" class="w-4 h-4 text-rose-500"></i> My Topic-Wise Performance</h3>
+        <div class="space-y-2">
+          ${overallTopicStats.slice(0, 6).map(renderWeakTopicRowHTML).join('')}
+        </div>
+      </div>` : ''}
 
     ${myAttempts.length ? `
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
         <h3 class="font-bold text-sm">My Recent Attempts</h3>
-        ${myAttempts.slice(0, 6).map(a => `
+        ${myAttempts.slice(0, 6).map(a => {
+          const rk = computeAnonymizedRank(a);
+          return `
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 flex items-center justify-between gap-2 text-xs">
             <div class="min-w-0">
               <p class="font-bold truncate">${esc(a.testTitle)}</p>
-              <p class="text-[11px] text-slate-500">Acc: ${Number(a.accuracy||0).toFixed(0)}% • ${esc(a.date||'')}</p>
+              <p class="text-[11px] text-slate-500">Your Rank: #${rk.rank}/${rk.total} • Acc: ${Number(a.accuracy||0).toFixed(0)}% • ${esc(a.date||'')}</p>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-1.5 shrink-0">
               <span class="font-extrabold text-indigo-600 dark:text-indigo-400">${a.totalMarks}/${a.maxMarks}</span>
-              <button onclick="openAttemptReview('${esc(a.id)}')" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 font-bold">Review</button>
+              <button onclick="openScorecard(myAttempts.find(x=>x.id==='${esc(a.id)}'))" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 font-bold">Result</button>
             </div>
-          </div>`).join('')}
+          </div>`;
+        }).join('')}
       </div>` : ''}
   `;
 }
 
-// CBT EXAM ENGINE
+// =============================================================================
+// FULL CBT EXAM ENGINE + ANTI-CHEAT REAL-CLOCK TIMER + 5-STATE PALETTE
+// =============================================================================
+function persistActiveExam() {
+  if (!activeExam) { localStorage.removeItem(ACTIVE_EXAM_KEY); return; }
+  try {
+    localStorage.setItem(ACTIVE_EXAM_KEY, JSON.stringify({
+      testId: activeExam.test.id,
+      testSnapshot: activeExam.test,
+      idx: activeExam.idx,
+      answers: activeExam.answers,
+      marked: activeExam.marked,
+      visited: activeExam.visited,
+      startedAt: activeExam.startedAt,
+      endsAt: activeExam.endsAt
+    }));
+  } catch (e) {}
+}
+
+function getExamRemainingSec() {
+  if (!activeExam || !activeExam.endsAt) return 0;
+  return Math.max(0, Math.ceil((activeExam.endsAt - Date.now()) / 1000));
+}
+
+function syncExamClock() {
+  if (!activeExam) return;
+  const rem = getExamRemainingSec();
+  const timerEl = document.getElementById('examTimerText');
+  if (timerEl) {
+    const m = Math.floor(rem / 60);
+    const s = rem % 60;
+    timerEl.textContent = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+    timerEl.classList.toggle('text-rose-500', rem <= 60);
+  }
+  if (Date.now() >= activeExam.endsAt) {
+    submitExam(true);
+  }
+}
+
+function restoreActiveExamIfAny() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_EXAM_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (!saved || !saved.endsAt || !saved.testSnapshot) { localStorage.removeItem(ACTIVE_EXAM_KEY); return; }
+    activeExam = {
+      test: saved.testSnapshot,
+      idx: Number(saved.idx || 0),
+      answers: saved.answers || {},
+      marked: saved.marked || {},
+      visited: saved.visited || { 0: true },
+      startedAt: Number(saved.startedAt || Date.now()),
+      endsAt: Number(saved.endsAt)
+    };
+    if (Date.now() >= activeExam.endsAt) {
+      submitExam(true);
+      return;
+    }
+    startExamTimerInterval();
+    WakeLockManager.acquire('exam');
+    showToast('Resumed your active Mock Test.', 'info');
+  } catch (e) { localStorage.removeItem(ACTIVE_EXAM_KEY); }
+}
+
+function startExamTimerInterval() {
+  if (examTimer) clearInterval(examTimer);
+  examTimer = setInterval(syncExamClock, 1000);
+}
+
 function startExam(testId) {
   const t = tests.find(x => x.id === testId);
   if (!t || !(t.questions || []).length) return showToast('Test has no questions.', 'error');
+  const now = Date.now();
+  const durMs = Math.max(1, Number(t.durationMinutes) || 10) * 60 * 1000;
   activeExam = {
     test: t,
     idx: 0,
     answers: {},
     marked: {},
-    remainingSec: (Number(t.durationMinutes) || 10) * 60,
-    startedAt: Date.now()
+    visited: { [t.questions[0].id || 0]: true },
+    startedAt: now,
+    endsAt: now + durMs
   };
-  if (examTimer) clearInterval(examTimer);
-  examTimer = setInterval(() => {
-    if (!activeExam) return;
-    activeExam.remainingSec--;
-    const timerEl = document.getElementById('examTimerText');
-    if (timerEl) {
-      const m = Math.floor(Math.max(0, activeExam.remainingSec) / 60);
-      const s = Math.max(0, activeExam.remainingSec) % 60;
-      timerEl.textContent = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
-      if (activeExam.remainingSec <= 60) timerEl.classList.add('text-rose-500');
-    }
-    if (activeExam.remainingSec <= 0) submitExam(true);
-  }, 1000);
+  examPaletteOpen = false;
+  persistActiveExam();
+  startExamTimerInterval();
+  WakeLockManager.acquire('exam');
   renderPortal();
 }
 
+function getExamPaletteCounts() {
+  const { test, answers, marked, visited } = activeExam;
+  let answered = 0, notAnswered = 0, markedOnly = 0, ansMarked = 0, notVisited = 0;
+  test.questions.forEach((item, i) => {
+    const key = item.id || i;
+    const hasAns = answers[key] !== undefined;
+    const isMrk = !!marked[key];
+    const isVis = !!visited[key];
+    if (hasAns && isMrk) ansMarked++;
+    else if (isMrk) markedOnly++;
+    else if (hasAns) answered++;
+    else if (isVis) notAnswered++;
+    else notVisited++;
+  });
+  return { answered, notAnswered, markedOnly, ansMarked, notVisited };
+}
+
+function gotoExamQ(i) {
+  if (!activeExam) return;
+  const qs = activeExam.test.questions;
+  const next = Math.max(0, Math.min(qs.length - 1, i));
+  activeExam.idx = next;
+  activeExam.visited[qs[next].id || next] = true;
+  persistActiveExam();
+  renderPortal();
+}
+
+function saveAndNextExam() {
+  if (!activeExam) return;
+  const qs = activeExam.test.questions;
+  if (activeExam.idx < qs.length - 1) gotoExamQ(activeExam.idx + 1);
+  else openSubmitExamConfirm();
+}
+
+function markReviewAndNextExam() {
+  if (!activeExam) return;
+  const qs = activeExam.test.questions;
+  const key = qs[activeExam.idx].id || activeExam.idx;
+  activeExam.marked[key] = true;
+  persistActiveExam();
+  if (activeExam.idx < qs.length - 1) gotoExamQ(activeExam.idx + 1);
+  else renderPortal();
+}
+
+function openLeaveExamConfirm(onConfirm) {
+  window.__pendingLeaveExamFn = onConfirm;
+  openModal('Leave Mock Test?', `
+    <div class="space-y-3 text-xs">
+      <p class="text-slate-600 dark:text-slate-300">Are you sure you want to leave this active test? Your real-clock timer keeps running until you submit.</p>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="closeModal()" class="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Stay in Test</button>
+        <button onclick="closeModal();if(window.__pendingLeaveExamFn){window.__pendingLeaveExamFn();window.__pendingLeaveExamFn=null;}" class="py-2.5 rounded-xl bg-rose-600 text-white font-bold">Leave Test</button>
+      </div>
+    </div>
+  `);
+}
+
+function openSubmitExamConfirm() {
+  if (!activeExam) return;
+  const c = getExamPaletteCounts();
+  openModal('Submit Mock Test?', `
+    <div class="space-y-4 text-xs">
+      <p class="text-slate-500">Review your summary before final submission:</p>
+      <div class="grid grid-cols-2 gap-2 text-center">
+        <div class="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"><p class="text-lg font-extrabold">${c.answered + c.ansMarked}</p><p>Answered</p></div>
+        <div class="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300"><p class="text-lg font-extrabold">${c.notAnswered}</p><p>Not Answered</p></div>
+        <div class="p-2.5 rounded-xl bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300"><p class="text-lg font-extrabold">${c.markedOnly + c.ansMarked}</p><p>Marked Review</p></div>
+        <div class="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800"><p class="text-lg font-extrabold">${c.notVisited}</p><p>Not Visited</p></div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="closeModal()" class="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Resume Test</button>
+        <button onclick="closeModal();submitExam(true);" class="py-2.5 rounded-xl bg-emerald-600 text-white font-bold">Confirm Submit ✓</button>
+      </div>
+    </div>
+  `);
+}
+
 function viewCBTExam() {
-  const { test, idx, answers, marked, remainingSec } = activeExam;
+  const { test, idx, answers, marked, visited } = activeExam;
   const qs = test.questions;
   const q = qs[idx];
-  const m = Math.floor(remainingSec / 60);
-  const s = remainingSec % 60;
+  const key = q.id || idx;
+  const rem = getExamRemainingSec();
+  const m = Math.floor(rem / 60);
+  const s = rem % 60;
+  const counts = getExamPaletteCounts();
+  const comfortCls = examPrefs.eyeComfort ? 'eye-comfort-surface' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800';
+  const fCls = getCbtFontClass();
+  const isBm = isQuestionBookmarked(q.text);
+
   return `
-    <div class="space-y-4">
-      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+    <div class="space-y-3">
+      <!-- Exam Header + Controls -->
+      <div class="${comfortCls} border rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
         <div class="min-w-0">
           <p class="font-bold text-xs truncate">${esc(test.title)}</p>
-          <p class="text-[11px] text-slate-500">Question ${idx + 1} of ${qs.length}</p>
+          <p class="text-[11px] opacity-70">Q ${idx + 1} of ${qs.length}</p>
         </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <span id="examTimerText" class="font-mono font-extrabold text-sm px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}</span>
-          <button onclick="submitExam(false)" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">Submit</button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button onclick="adjustCbtFont(-1)" title="Smaller text" class="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-bold">A-</button>
+          <button onclick="adjustCbtFont(1)" title="Larger text" class="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-[11px] font-bold">A+</button>
+          <button onclick="toggleEyeComfort()" title="Eye-Comfort Dark Mode" class="px-2 py-1 rounded-lg text-[11px] font-bold ${examPrefs.eyeComfort ? 'bg-amber-400 text-slate-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'}">👁</button>
+          <button onclick="examPaletteOpen=!examPaletteOpen;renderPortal()" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 text-[11px] font-bold">Grid</button>
+          <span id="examTimerText" class="font-mono font-extrabold text-sm px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white ${rem<=60?'text-rose-500':''}">${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}</span>
         </div>
       </div>
 
-      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-        <p class="text-sm font-bold leading-relaxed">${idx + 1}. ${esc(q.text)}</p>
+      <!-- Collapsible 5-State Question Palette -->
+      ${examPaletteOpen ? `
+        <div class="${comfortCls} border rounded-2xl p-3.5 space-y-2.5 animate-in">
+          <div class="flex flex-wrap gap-2 text-[10px] font-bold">
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-emerald-600 inline-block"></span>Answered (${counts.answered})</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-rose-500 inline-block"></span>Not Ans (${counts.notAnswered})</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-violet-600 inline-block"></span>Marked (${counts.markedOnly})</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-amber-500 inline-block"></span>Ans+Mark (${counts.ansMarked})</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-slate-200 dark:bg-slate-700 inline-block"></span>Not Visit (${counts.notVisited})</span>
+          </div>
+          <div class="grid grid-cols-7 sm:grid-cols-10 gap-1.5">
+            ${qs.map((item, i) => {
+              const k = item.id || i;
+              const hasA = answers[k] !== undefined;
+              const isM = !!marked[k];
+              const isV = !!visited[k];
+              const ring = i === idx ? 'ring-2 ring-indigo-500 ' : '';
+              const bg = (hasA && isM) ? 'bg-amber-500 text-white'
+                : isM ? 'bg-violet-600 text-white'
+                : hasA ? 'bg-emerald-600 text-white'
+                : isV ? 'bg-rose-500 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200';
+              return `<button onclick="examPaletteOpen=false;gotoExamQ(${i})" class="h-8 rounded-lg text-xs font-bold ${ring}${bg}">${i + 1}</button>`;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <!-- Question Card -->
+      <div class="${comfortCls} border rounded-2xl p-4 sm:p-5 space-y-4">
+        <div class="flex items-start justify-between gap-2">
+          <p class="${fCls} font-bold leading-relaxed">${idx + 1}. ${esc(q.text)}</p>
+          <button onclick="toggleExamQuestionBookmark(${idx})" title="Bookmark Question" class="text-base shrink-0 ${isBm ? 'text-amber-500' : 'opacity-40'}">${isBm ? '★' : '☆'}</button>
+        </div>
         <div class="space-y-2">
           ${q.options.map((opt, oi) => {
-            const picked = answers[q.id || idx] === oi;
+            const picked = answers[key] === oi;
             return `
-              <button onclick="pickAnswer('${esc(q.id || idx)}', ${oi})" class="w-full text-left p-3 rounded-xl border text-xs font-semibold transition flex items-center gap-3 ${
-                picked ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+              <button onclick="pickAnswer('${esc(key)}', ${oi})" class="w-full text-left p-3 rounded-xl border ${fCls} font-semibold transition flex items-center gap-3 ${
+                picked ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200' : 'border-slate-200/70 dark:border-slate-700 hover:bg-slate-50/20'
               }">
                 <span class="w-6 h-6 rounded-full border flex items-center justify-center text-[11px] font-bold shrink-0 ${picked ? 'bg-indigo-600 text-white border-indigo-600' : ''}">${String.fromCharCode(65 + oi)}</span>
                 <span>${esc(opt)}</span>
@@ -1348,37 +2507,32 @@ function viewCBTExam() {
           }).join('')}
         </div>
 
-        <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <button onclick="toggleMark('${esc(q.id || idx)}')" class="px-3 py-2 rounded-xl text-xs font-bold ${marked[q.id || idx] ? 'bg-amber-500 text-white' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'}">${marked[q.id || idx] ? 'Marked ★' : 'Mark Review'}</button>
-          <button onclick="clearAnswer('${esc(q.id || idx)}')" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold">Clear</button>
-          <div class="flex gap-2 ml-auto">
-            <button ${idx===0?'disabled':''} onclick="activeExam.idx--;renderPortal()" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 disabled:opacity-40 text-xs font-bold">Prev</button>
-            ${idx < qs.length - 1
-              ? `<button onclick="activeExam.idx++;renderPortal()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">Next</button>`
-              : `<button onclick="submitExam(false)" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Finish</button>`}
-          </div>
+        <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 pt-2 border-t border-slate-200/40">
+          <button onclick="markReviewAndNextExam()" class="px-3 py-2 rounded-xl bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 text-xs font-bold">Mark Review & Next</button>
+          <button onclick="clearAnswer('${esc(key)}')" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold">Clear Response</button>
+          <button ${idx===0?'disabled':''} onclick="gotoExamQ(${idx-1})" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-40 text-xs font-bold">← Prev</button>
+          <button onclick="saveAndNextExam()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold sm:ml-auto">${idx < qs.length - 1 ? 'Save & Next →' : 'Save & Submit'}</button>
         </div>
       </div>
 
-      <!-- Question Palette -->
-      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-        <p class="text-[11px] font-bold text-slate-500 mb-2">Question Palette</p>
-        <div class="grid grid-cols-8 sm:grid-cols-10 gap-1.5">
-          ${qs.map((item, i) => {
-            const key = item.id || i;
-            const cls = i === idx ? 'ring-2 ring-indigo-500 ' : '';
-            const bg = marked[key] ? 'bg-amber-500 text-white' : answers[key] !== undefined ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800';
-            return `<button onclick="activeExam.idx=${i};renderPortal()" class="h-8 rounded-lg text-xs font-bold ${cls}${bg}">${i + 1}</button>`;
-          }).join('')}
-        </div>
-      </div>
+      <button onclick="openSubmitExamConfirm()" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm">Submit Test (${counts.answered + counts.ansMarked}/${qs.length} Answered)</button>
     </div>
   `;
 }
 
-function pickAnswer(key, oi) { activeExam.answers[key] = oi; renderPortal(); }
-function clearAnswer(key) { delete activeExam.answers[key]; renderPortal(); }
-function toggleMark(key) { activeExam.marked[key] = !activeExam.marked[key]; renderPortal(); }
+function pickAnswer(key, oi) {
+  if (!activeExam) return;
+  activeExam.answers[key] = oi;
+  activeExam.visited[key] = true;
+  persistActiveExam();
+  renderPortal();
+}
+function clearAnswer(key) {
+  if (!activeExam) return;
+  delete activeExam.answers[key];
+  persistActiveExam();
+  renderPortal();
+}
 
 function saveMistakesSync() {
   mistakes = mistakes.slice(0, 120);
@@ -1392,47 +2546,122 @@ function saveMistakesSync() {
   }
 }
 
-function computeRankedLeaderboard(testId, scope = 'branch') {
-  // Best attempt per student for fair rank calculation
-  const filtered = attempts.filter(a => a.testId === testId && (scope === 'overall' || a.branchId === me.branchId));
-  const bestByStudent = new Map();
-  filtered.forEach(a => {
-    const prev = bestByStudent.get(a.studentId);
-    if (!prev || Number(a.totalMarks) > Number(prev.totalMarks) || (Number(a.totalMarks) === Number(prev.totalMarks) && Number(a.timeTakenSeconds || 99999) < Number(prev.timeTakenSeconds || 99999))) {
-      bestByStudent.set(a.studentId, a);
-    }
-  });
-  return Array.from(bestByStudent.values()).sort((a, b) => (Number(b.totalMarks) - Number(a.totalMarks)) || (Number(a.timeTakenSeconds || 99999) - Number(b.timeTakenSeconds || 99999)));
+// Strict Rank Privacy: computes ONLY own rank & percentile using anonymized score buckets
+function computeAnonymizedRank(attempt) {
+  const bestByHash = new Map();
+  anonAttemptScores
+    .filter(a => a.testId === attempt.testId && (!attempt.branchId || a.branchId === me.branchId))
+    .forEach(a => {
+      const prev = bestByHash.get(a.sidHash);
+      if (!prev || a.totalMarks > prev.totalMarks || (a.totalMarks === prev.totalMarks && a.timeTakenSeconds < prev.timeTakenSeconds)) {
+        bestByHash.set(a.sidHash, a);
+      }
+    });
+  // Ensure current attempt is included accurately
+  const myScore = Number(attempt.totalMarks || 0);
+  const myTime = Number(attempt.timeTakenSeconds || 99999);
+  const prevMe = bestByHash.get('__ME__');
+  if (!prevMe || myScore > prevMe.totalMarks || (myScore === prevMe.totalMarks && myTime < prevMe.timeTakenSeconds)) {
+    bestByHash.set('__ME__', { sidHash: '__ME__', totalMarks: myScore, timeTakenSeconds: myTime });
+  }
+  const ranked = Array.from(bestByHash.values()).sort((a, b) => (b.totalMarks - a.totalMarks) || (a.timeTakenSeconds - b.timeTakenSeconds));
+  const idx = ranked.findIndex(r => r.sidHash === '__ME__');
+  const total = Math.max(1, ranked.length);
+  const rank = idx >= 0 ? idx + 1 : total;
+  const percentile = total > 1 ? Math.round(((total - rank) / (total - 1)) * 100) : 100;
+  return { rank, total, percentile };
 }
 
-function getRankAndPercentile(attempt, scope = 'branch') {
-  const ranked = computeRankedLeaderboard(attempt.testId, scope);
-  let idx = ranked.findIndex(r => r.studentId === attempt.studentId);
-  if (idx < 0) idx = 0;
-  const total = Math.max(1, ranked.length);
-  const rank = idx + 1;
-  const percentile = total > 1 ? Math.round(((total - rank) / (total - 1)) * 100) : 100;
-  return { rank, total, percentile, top10: ranked.slice(0, 10) };
+// Weak-Topic Auto Analysis (per-attempt and overall)
+function computeTopicBreakdownForAttempt(attempt, testObj) {
+  if (!attempt || !testObj || !Array.isArray(testObj.questions)) return [];
+  const subInfo = getItemSubjectInfo(testObj);
+  const defTopInfo = getItemTopicInfo(testObj, subInfo);
+  const map = new Map();
+  testObj.questions.forEach((q, i) => {
+    const tId = q.topicId || defTopInfo.id;
+    const tName = q.topicName || (q.topicId ? (topics.find(x => x.id === q.topicId)?.name || q.topic || defTopInfo.name) : (q.topic || defTopInfo.name));
+    const sId = q.subjectId || subInfo.id;
+    if (!map.has(tId)) map.set(tId, { topicId: tId, topicName: tName, subjectId: sId, testId: testObj.id, correct: 0, wrong: 0, skipped: 0 });
+    const bucket = map.get(tId);
+    const ans = attempt.answers ? attempt.answers[q.id || i] : undefined;
+    if (ans === undefined) bucket.skipped++;
+    else if (Number(ans) === Number(q.correctIndex)) bucket.correct++;
+    else bucket.wrong++;
+  });
+  return Array.from(map.values()).map(b => {
+    const attempted = b.correct + b.wrong;
+    const total = b.correct + b.wrong + b.skipped;
+    const acc = attempted > 0 ? Math.round((b.correct / attempted) * 100) : 0;
+    const status = acc >= 80 ? 'Strong' : acc >= 50 ? 'Improving' : 'Needs Revision';
+    return { ...b, attempted, total, accuracy: acc, status };
+  }).sort((a, b) => a.accuracy - b.accuracy);
+}
+
+function computeOverallWeakTopics() {
+  const agg = new Map();
+  myAttempts.forEach(a => {
+    const t = tests.find(x => x.id === a.testId);
+    if (!t) return;
+    computeTopicBreakdownForAttempt(a, t).forEach(b => {
+      if (!agg.has(b.topicId)) agg.set(b.topicId, { ...b });
+      else {
+        const cur = agg.get(b.topicId);
+        cur.correct += b.correct; cur.wrong += b.wrong; cur.skipped += b.skipped;
+      }
+    });
+  });
+  return Array.from(agg.values()).map(b => {
+    const attempted = b.correct + b.wrong;
+    const acc = attempted > 0 ? Math.round((b.correct / attempted) * 100) : 0;
+    const status = acc >= 80 ? 'Strong' : acc >= 50 ? 'Improving' : 'Needs Revision';
+    return { ...b, attempted, total: attempted + b.skipped, accuracy: acc, status };
+  }).sort((a, b) => a.accuracy - b.accuracy);
+}
+
+function renderWeakTopicRowHTML(b) {
+  const cls = b.status === 'Strong' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+    : b.status === 'Improving' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+    : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300';
+  return `
+    <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-2 text-xs">
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <p class="font-bold truncate">${esc(b.topicName)}</p>
+          <p class="text-[10px] text-slate-500">${b.correct} ✓ • ${b.wrong} ✕ • ${b.skipped} skip</p>
+        </div>
+        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${cls}">${b.accuracy}% • ${b.status}</span>
+      </div>
+      ${b.status !== 'Strong' ? `
+        <div class="flex gap-1.5">
+          <button onclick="jumpToPdfTopic('${esc(b.subjectId||'')}','${esc(b.topicId||'')}','${esc(b.topicName||'')}')" class="flex-1 py-1.5 rounded-lg bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-bold text-[11px]">Revise PDF Notes</button>
+          <button onclick="openMistakeNotebook('pending','${esc(b.topicName||'')}')" class="flex-1 py-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold text-[11px]">View Mistakes</button>
+        </div>` : ''}
+    </div>`;
 }
 
 async function submitExam(auto = false) {
   if (!activeExam) return;
-  if (!auto && !confirm('Submit your mock test now?')) return;
+  if (!auto) { openSubmitExamConfirm(); return; }
   clearInterval(examTimer); examTimer = null;
+  WakeLockManager.release('exam');
 
   const { test, answers, startedAt } = activeExam;
   const qs = test.questions;
   const now = Date.now();
+  const sInfo = getItemSubjectInfo(test);
+  const tInfo = getItemTopicInfo(test, sInfo);
   let correct = 0, incorrect = 0, unattempted = 0;
 
   qs.forEach((q, i) => {
     const key = q.id || i;
     const ans = answers[key];
+    const qTopicName = q.topicName || q.topic || tInfo.name;
     if (ans === undefined) {
       unattempted++;
       const existingIdx = mistakes.findIndex(m => m.text === q.text);
       const entry = {
-        id: uid('MST'), testId: test.id, testTitle: test.title,
+        id: uid('MST'), testId: test.id, testTitle: test.title, topicId: q.topicId || tInfo.id, topicName: qTopicName,
         text: q.text, options: q.options, correctIndex: q.correctIndex,
         yourAnswer: null, status: 'unattempted',
         explanation: q.explanation || '', revised: false,
@@ -1446,7 +2675,7 @@ async function submitExam(auto = false) {
       incorrect++;
       const existingIdx = mistakes.findIndex(m => m.text === q.text);
       const entry = {
-        id: uid('MST'), testId: test.id, testTitle: test.title,
+        id: uid('MST'), testId: test.id, testTitle: test.title, topicId: q.topicId || tInfo.id, topicName: qTopicName,
         text: q.text, options: q.options, correctIndex: q.correctIndex,
         yourAnswer: Number(ans), status: 'wrong',
         explanation: q.explanation || '', revised: false,
@@ -1465,9 +2694,8 @@ async function submitExam(auto = false) {
   const attempted = correct + incorrect;
   const accuracy = attempted ? Number(((correct / attempted) * 100).toFixed(1)) : 0;
   const percentage = maxMarks ? Number(((totalMarks / maxMarks) * 100).toFixed(1)) : 0;
-  const timeTakenSeconds = Math.max(1, Math.round((now - startedAt) / 1000));
+  const timeTakenSeconds = Math.max(1, Math.min(Math.round((activeExam.endsAt - startedAt)/1000), Math.round((now - startedAt) / 1000)));
 
-  // Sanitized attempt doc (NO mobile number or PIN!)
   const attempt = {
     id: `ATT-${test.id}-${me.id}-${now}`,
     testId: test.id, testTitle: test.title,
@@ -1479,9 +2707,10 @@ async function submitExam(auto = false) {
   };
 
   activeExam = null;
-  // Optimistically include locally so Live Rank updates instantly
-  attempts.unshift(attempt);
-  attempts.sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds||99999) - (b.timeTakenSeconds||99999)));
+  localStorage.removeItem(ACTIVE_EXAM_KEY);
+  myAttempts.unshift(attempt);
+  anonAttemptScores.push({ testId: attempt.testId, branchId: attempt.branchId, sidHash: '__ME__', totalMarks, timeTakenSeconds });
+  recordStudentActivity('mock_test');
 
   if (isCloud && db) {
     try { await db.collection('test_attempts').doc(attempt.id).set(attempt); }
@@ -1492,25 +2721,23 @@ async function submitExam(auto = false) {
     localStorage.setItem(SHARED_PREFIX + 'attempts', JSON.stringify(all));
     if (broadcast) broadcast.postMessage({ type: 'SSL_STUDENT_UPDATE', source: 'student', toast: `${me.name} submitted ${test.title}!` });
   }
-  showToast(auto ? 'Time up! Test auto-submitted.' : 'Test submitted! Live rank & Mistake Notebook updated ✓', 'success');
+  showToast('Test submitted! Your own rank & Weak-Topic report are ready ✓', 'success');
   renderPortal();
-  openScorecard(attempt, 'branch');
+  openScorecard(attempt);
 }
 
-let lastScorecardAttempt = null;
-
-function openScorecard(a, scope = leaderboardScope) {
+// Strict Rank Privacy Scorecard — Shows ONLY logged-in student's own rank (NO other students' names/marks!)
+function openScorecard(a) {
   if (!a) return;
-  lastScorecardAttempt = a;
-  leaderboardScope = scope;
-  const { rank, total, percentile, top10 } = getRankAndPercentile(a, scope);
-  const scopeLabel = scope === 'overall' ? 'Overall (All Branches)' : myBranchName();
+  const { rank, total, percentile } = computeAnonymizedRank(a);
+  const testObj = tests.find(x => x.id === a.testId);
+  const topicRows = testObj ? computeTopicBreakdownForAttempt(a, testObj) : [];
 
-  openModal('Result, Live Rank & Top 10 Leaderboard', `
+  openModal('My Result & Weak-Topic Report', `
     <div class="space-y-4 text-xs">
       <div class="p-5 rounded-2xl bg-gradient-to-br from-indigo-600 via-violet-600 to-indigo-800 text-white text-center">
-        <p class="uppercase text-[10px] tracking-widest opacity-80">${esc(scopeLabel)} Live Rank</p>
-        <p class="text-2xl font-extrabold mt-1">Your Rank: #${rank} out of ${total} Student${total===1?'':'s'}</p>
+        <p class="uppercase text-[10px] tracking-widest opacity-80">${esc(myBranchName())} • Private Rank Card</p>
+        <p class="text-2xl font-extrabold mt-1">Your Rank: #${rank} out of ${total}</p>
         <div class="flex flex-wrap items-center justify-center gap-2 mt-3">
           <span class="px-2.5 py-1 rounded-full bg-white/20 font-bold">Score: ${a.totalMarks}/${a.maxMarks}</span>
           <span class="px-2.5 py-1 rounded-full bg-emerald-400/30 font-bold">Percentile: ${percentile}%ile</span>
@@ -1525,71 +2752,24 @@ function openScorecard(a, scope = leaderboardScope) {
         <div class="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800"><p class="text-lg font-extrabold">${a.unattempted}</p><p>Skipped</p></div>
       </div>
 
-      <!-- Top 10 Leaderboard with Branch-wise vs Overall Toggle -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <h4 class="font-extrabold text-xs">Top 10 Leaderboard</h4>
-          <div class="flex gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
-            <button onclick="openScorecard(lastScorecardAttempt, 'branch')" class="px-2.5 py-1 rounded-md ${scope==='branch'?'bg-indigo-600 text-white':'text-slate-500'}">Branch-wise</button>
-            <button onclick="openScorecard(lastScorecardAttempt, 'overall')" class="px-2.5 py-1 rounded-md ${scope==='overall'?'bg-indigo-600 text-white':'text-slate-500'}">Overall</button>
-          </div>
-        </div>
-        <div class="space-y-1.5 max-h-52 overflow-y-auto no-scrollbar">
-          ${top10.map((r, i) => `
-            <div class="px-3 py-2 rounded-xl flex items-center justify-between ${r.studentId===me.id?'bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-700':'bg-slate-50 dark:bg-slate-800'}">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <span class="font-extrabold w-6 shrink-0 ${i===0?'text-amber-500':i===1?'text-slate-400':i===2?'text-amber-700':''}">#${i+1}</span>
-                <div class="min-w-0">
-                  <p class="font-bold truncate">${esc(r.studentName)} ${r.studentId===me.id?'(You)':''}</p>
-                  <p class="text-[10px] text-slate-500">${esc(branches.find(b=>b.id===r.branchId)?.name || r.branchId)} • Acc ${Number(r.accuracy||0).toFixed(0)}% • ${Math.floor((r.timeTakenSeconds||0)/60)}m ${(r.timeTakenSeconds||0)%60}s</p>
-                </div>
-              </div>
-              <span class="font-extrabold text-indigo-600 dark:text-indigo-400 shrink-0">${r.totalMarks}/${r.maxMarks}</span>
-            </div>
-          `).join('')}
-        </div>
-      </div>
+      <p class="text-[10px] text-center text-slate-400">🔒 For privacy, only your own rank and anonymized participant count are shown in the Student App.</p>
+
+      ${topicRows.length ? `
+        <div class="space-y-2">
+          <h4 class="font-extrabold text-xs">Topic-Wise Accuracy Breakdown</h4>
+          ${topicRows.map(renderWeakTopicRowHTML).join('')}
+        </div>` : ''}
 
       <div class="grid grid-cols-2 gap-2">
         <button onclick="openAttemptReview('${esc(a.id)}')" class="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Review Solutions</button>
-        <button onclick="openMistakeNotebook()" class="py-2.5 rounded-xl bg-amber-500 text-white font-bold">Mistake Notebook (${mistakes.filter(m=>!m.revised).length})</button>
+        <button onclick="openMistakeNotebook('pending','ALL')" class="py-2.5 rounded-xl bg-amber-500 text-white font-bold">Mistake Notebook (${mistakes.filter(m=>!m.revised).length})</button>
       </div>
     </div>
   `, 'max-w-lg');
 }
 
-function openLeaderboard(testId, scope = leaderboardScope) {
-  leaderboardScope = scope;
-  const rows = computeRankedLeaderboard(testId, scope);
-  const myIdx = rows.findIndex(r => r.studentId === me.id);
-  const percentile = myIdx >= 0 && rows.length > 1 ? Math.round(((rows.length - (myIdx + 1)) / (rows.length - 1)) * 100) : (myIdx === 0 ? 100 : null);
-
-  openModal(`Live Leaderboard`, `
-    <div class="space-y-3 text-xs">
-      <div class="flex items-center justify-between gap-2">
-        <p class="text-slate-500 font-semibold">${myIdx >= 0 ? `Your Rank: <b>#${myIdx+1}/${rows.length}</b> (${percentile}%ile)` : `${rows.length} participant${rows.length===1?'':'s'}`}</p>
-        <div class="flex gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
-          <button onclick="openLeaderboard('${esc(testId)}','branch')" class="px-2.5 py-1 rounded-md ${scope==='branch'?'bg-indigo-600 text-white':'text-slate-500'}">Branch-wise</button>
-          <button onclick="openLeaderboard('${esc(testId)}','overall')" class="px-2.5 py-1 rounded-md ${scope==='overall'?'bg-indigo-600 text-white':'text-slate-500'}">Overall</button>
-        </div>
-      </div>
-      <div class="space-y-2">
-        ${rows.slice(0, 10).map((r, i) => `
-          <div class="p-3 rounded-xl flex items-center justify-between ${r.studentId===me.id?'bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-700':'bg-slate-50 dark:bg-slate-800'}">
-            <div class="flex items-center gap-3 min-w-0">
-              <span class="font-extrabold w-7 shrink-0 ${i===0?'text-amber-500':i===1?'text-slate-400':i===2?'text-amber-700':''}">#${i+1}</span>
-              <div class="min-w-0"><p class="font-bold truncate">${esc(r.studentName)} ${r.studentId===me.id?'(You)':''}</p><p class="text-[10px] text-slate-500">${esc(branches.find(b=>b.id===r.branchId)?.name || r.branchId)} • Acc ${Number(r.accuracy||0).toFixed(0)}% • ${Math.floor((r.timeTakenSeconds||0)/60)}m ${(r.timeTakenSeconds||0)%60}s</p></div>
-            </div>
-            <span class="font-extrabold text-indigo-600 dark:text-indigo-400 shrink-0">${r.totalMarks}/${r.maxMarks}</span>
-          </div>
-        `).join('') || `<p class="text-center text-slate-500 py-6">Be the first to attempt this test!</p>`}
-      </div>
-    </div>
-  `);
-}
-
 function openAttemptReview(attemptId) {
-  const a = attempts.find(x => x.id === attemptId);
+  const a = myAttempts.find(x => x.id === attemptId);
   const t = a && tests.find(x => x.id === a.testId);
   if (!a || !t) return showToast('Test data unavailable.', 'warning');
   openModal(`Solutions — ${t.title}`, `
@@ -1597,9 +2777,13 @@ function openAttemptReview(attemptId) {
       ${t.questions.map((q, i) => {
         const picked = a.answers ? a.answers[q.id || i] : undefined;
         const ok = Number(picked) === Number(q.correctIndex);
+        const bm = isQuestionBookmarked(q.text);
         return `
           <div class="p-3 rounded-xl border ${picked===undefined?'border-slate-200 dark:border-slate-700':ok?'border-emerald-300 bg-emerald-50/50 dark:bg-emerald-950/20':'border-rose-300 bg-rose-50/50 dark:bg-rose-950/20'} space-y-1">
-            <p class="font-bold">${i+1}. ${esc(q.text)}</p>
+            <div class="flex items-start justify-between gap-2">
+              <p class="font-bold">${i+1}. ${esc(q.text)}</p>
+              <button onclick='toggleQuestionBookmarkObj(${JSON.stringify({text:q.text,options:q.options,correctIndex:q.correctIndex,explanation:q.explanation||"",testTitle:t.title}).replace(/'/g,"&#39;")});openAttemptReview("${esc(a.id)}")' class="text-sm shrink-0 ${bm?'text-amber-500':'text-slate-400'}">${bm?'★':'☆'}</button>
+            </div>
             <p class="text-[11px]"><b>Correct:</b> ${esc(q.options[q.correctIndex])}</p>
             ${picked!==undefined && !ok ? `<p class="text-[11px] text-rose-600"><b>Your Answer:</b> ${esc(q.options[picked])}</p>` : ''}
             ${picked===undefined ? `<p class="text-[11px] text-amber-700"><b>Status:</b> Unattempted</p>` : ''}
@@ -1615,42 +2799,56 @@ function toggleMistakeRevised(idx) {
   mistakes[idx].revised = !mistakes[idx].revised;
   mistakes[idx].updatedAt = Date.now();
   saveMistakesSync();
-  openMistakeNotebook(mistakeFilter);
+  openMistakeNotebook(mistakeFilter, mistakeTopicFilter);
   if (currentTab === 'tests') renderPortal();
 }
 
-function openMistakeNotebook(filter = mistakeFilter) {
+function openMistakeNotebook(filter = mistakeFilter, topicFilter = 'ALL') {
   mistakeFilter = filter;
-  const indexed = mistakes.map((m, i) => ({ m, i }));
-  const pendingCnt = mistakes.filter(m => !m.revised).length;
-  const revisedCnt = mistakes.filter(m => m.revised).length;
+  mistakeTopicFilter = topicFilter || 'ALL';
+  const topicNames = Array.from(new Set(mistakes.map(m => m.topicName).filter(Boolean)));
+  const indexed = mistakes.map((m, i) => ({ m, i })).filter(x => {
+    if (mistakeTopicFilter !== 'ALL' && (x.m.topicName || '') !== mistakeTopicFilter && (x.m.testTitle || '') !== mistakeTopicFilter) return false;
+    return true;
+  });
+  const pendingCnt = indexed.filter(x => !x.m.revised).length;
+  const revisedCnt = indexed.filter(x => x.m.revised).length;
   const list = filter === 'pending' ? indexed.filter(x => !x.m.revised)
     : filter === 'revised' ? indexed.filter(x => x.m.revised)
     : indexed;
 
   openModal(`Auto Mistake Notebook (${pendingCnt} to revise)`, `
     <div class="space-y-3 text-xs">
+      ${topicNames.length ? `
+        <select onchange="openMistakeNotebook(mistakeFilter, this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold">
+          <option value="ALL" ${mistakeTopicFilter==='ALL'?'selected':''}>All Topics</option>
+          ${topicNames.map(tn => `<option value="${esc(tn)}" ${mistakeTopicFilter===tn?'selected':''}>${esc(tn)}</option>`).join('')}
+        </select>` : ''}
       <div class="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-[11px] font-bold">
-        <button onclick="openMistakeNotebook('pending')" class="flex-1 py-1.5 rounded-lg ${filter==='pending'?'bg-amber-500 text-white':'text-slate-500'}">To Revise (${pendingCnt})</button>
-        <button onclick="openMistakeNotebook('revised')" class="flex-1 py-1.5 rounded-lg ${filter==='revised'?'bg-emerald-600 text-white':'text-slate-500'}">Revised (${revisedCnt})</button>
-        <button onclick="openMistakeNotebook('all')" class="flex-1 py-1.5 rounded-lg ${filter==='all'?'bg-indigo-600 text-white':'text-slate-500'}">All (${mistakes.length})</button>
+        <button onclick="openMistakeNotebook('pending', mistakeTopicFilter)" class="flex-1 py-1.5 rounded-lg ${filter==='pending'?'bg-amber-500 text-white':'text-slate-500'}">To Revise (${pendingCnt})</button>
+        <button onclick="openMistakeNotebook('revised', mistakeTopicFilter)" class="flex-1 py-1.5 rounded-lg ${filter==='revised'?'bg-emerald-600 text-white':'text-slate-500'}">Revised (${revisedCnt})</button>
+        <button onclick="openMistakeNotebook('all', mistakeTopicFilter)" class="flex-1 py-1.5 rounded-lg ${filter==='all'?'bg-indigo-600 text-white':'text-slate-500'}">All (${indexed.length})</button>
       </div>
 
       ${list.map(({ m, i }) => {
         const hasWrong = m.yourAnswer !== undefined && m.yourAnswer !== null && (m.options || [])[m.yourAnswer] !== undefined;
+        const bm = isQuestionBookmarked(m.text);
         return `
           <div class="p-3 rounded-xl border space-y-1.5 ${m.revised ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800' : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'}">
             <div class="flex items-center justify-between gap-2">
-              <p class="text-[10px] font-bold text-slate-500 truncate">${esc(m.testTitle)}</p>
+              <p class="text-[10px] font-bold text-slate-500 truncate">${esc(m.testTitle)}${m.topicName ? ' • ' + esc(m.topicName) : ''}</p>
               <span class="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase shrink-0 ${m.status==='unattempted'?'bg-slate-200 text-slate-700':'bg-rose-100 text-rose-700'}">${m.status==='unattempted'?'Unattempted':'Wrong'}</span>
             </div>
             <p class="font-bold leading-snug">${esc(m.text)}</p>
             <p class="text-rose-600 dark:text-rose-400"><b>Your Answer:</b> ${hasWrong ? esc(m.options[m.yourAnswer]) : 'Not Attempted'}</p>
             <p class="text-emerald-700 dark:text-emerald-400"><b>Correct Answer:</b> ${esc((m.options||[])[m.correctIndex]||'')}</p>
             ${m.explanation ? `<p class="text-slate-600 dark:text-slate-300 text-[11px]">💡 ${esc(m.explanation)}</p>` : ''}
-            <button onclick="toggleMistakeRevised(${i})" class="mt-1 px-3 py-1.5 rounded-lg font-bold text-[11px] ${m.revised ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200' : 'bg-emerald-600 text-white'}">
-              ${m.revised ? '↩ Mark as To Revise' : '✓ Mark as Revised'}
-            </button>
+            <div class="flex gap-2 pt-1">
+              <button onclick="toggleMistakeRevised(${i})" class="px-3 py-1.5 rounded-lg font-bold text-[11px] ${m.revised ? 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200' : 'bg-emerald-600 text-white'}">
+                ${m.revised ? '↩ Mark as To Revise' : '✓ Mark as Revised'}
+              </button>
+              <button onclick="toggleMistakeBookmark(${i})" class="px-3 py-1.5 rounded-lg font-bold text-[11px] ${bm ? 'bg-amber-400 text-slate-900' : 'bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600'}">${bm ? '★ Saved' : '☆ Save'}</button>
+            </div>
           </div>`;
       }).join('') || `<p class="text-center text-slate-500 py-6">${filter==='pending' ? 'All mistakes revised! Great job! 🎉' : 'No items in this filter yet.'}</p>`}
 
@@ -1660,70 +2858,507 @@ function openMistakeNotebook(filter = mistakeFilter) {
 }
 
 // =============================================================================
-// VIEW: PDFs, STUDY NOTES & EXPLANATION VIDEOS
+// VIEW: PDFs / STUDY MATERIAL (Subject->Topic Drill-Down + Thumbnails + In-App Viewer)
 // =============================================================================
+function renderMaterialCardHTML(m) {
+  const badge = m.kind==='video'?'bg-rose-100 text-rose-700':m.kind==='note'?'bg-amber-100 text-amber-800':'bg-sky-100 text-sky-700';
+  const sInfo = getItemSubjectInfo(m);
+  const tInfo = getItemTopicInfo(m, sInfo);
+  const lastP = pdfLastPages[m.id] ? Number(pdfLastPages[m.id].page || 0) : 0;
+  const isOffline = offlinePdfIds.has(m.id);
+  const isBm = isPdfBookmarked(m.id);
+  const thumb = pdfThumbsCache[m.id] || '';
+  return `
+    <div onclick="openMaterialReader('${esc(m.id)}')" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 rounded-2xl p-3.5 flex gap-3 cursor-pointer transition">
+      <div id="pdfThumb-${esc(m.id)}" class="w-16 h-20 rounded-xl bg-gradient-to-br ${m.kind==='video'?'from-rose-500 to-orange-500':'from-indigo-500 to-sky-500'} text-white flex flex-col items-center justify-center shrink-0 overflow-hidden shadow-sm">
+        ${thumb ? `<img src="${thumb}" class="w-full h-full object-cover" alt="Page 1" />` : `<i data-lucide="${m.kind==='video'?'play-circle':'file-text'}" class="w-6 h-6"></i><span class="text-[9px] font-bold uppercase mt-1">${esc(m.kind||'pdf')}</span>`}
+      </div>
+      <div class="min-w-0 flex-1 space-y-1">
+        <div class="flex flex-wrap items-center gap-1">
+          <span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase ${badge}">${esc(m.kind||'pdf')}</span>
+          ${isOffline ? '<span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-700">Offline Ready</span>' : ''}
+          ${lastP > 1 ? `<span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">Pg ${lastP}</span>` : ''}
+        </div>
+        <h3 class="font-bold text-sm leading-snug line-clamp-2">${esc(m.title)}</h3>
+        <p class="text-[11px] text-slate-500 truncate">${esc(sInfo.name)} › ${esc(tInfo.name)}${m.size ? ' • ' + esc(m.size) : ''}</p>
+        <div class="flex items-center gap-2 pt-1" onclick="event.stopPropagation()">
+          <button onclick="openMaterialReader('${esc(m.id)}')" class="px-3 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold">${m.kind==='video'?'Watch Video':'Read / Preview'}</button>
+          <button onclick="togglePdfBookmark('${esc(m.id)}')" class="px-2 py-1 rounded-lg text-[11px] font-bold ${isBm ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}">${isBm ? '★' : '☆'}</button>
+          ${m.pairedPdfUrl ? `<button onclick="openUrlInViewer('${esc(m.pairedPdfUrl)}','${esc(m.title)} (Notes PDF)',${m.allowDownload!==false})" class="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-bold">Notes</button>` : ''}
+        </div>
+      </div>
+    </div>`;
+}
+
 function viewStudy() {
   if (isExpired()) return lockedCard('Current Affairs PDFs, Notes & Videos');
-  const list = materials.filter(m => matFilter === 'all' || m.kind === matFilter);
+  const filtered = materials.filter(m => matFilter === 'all' || m.kind === matFilter);
+  const hier = buildHierarchy(filtered, 'pdf');
+  const q = (studyNav.search || '').trim().toLowerCase();
+  const curSub = hier.find(s => s.id === studyNav.subjectId) || null;
+  const curTop = curSub ? curSub.topics.find(t => t.id === studyNav.topicId) : null;
+  if (studyNav.level === 'topics' && !curSub) { studyNav.level = 'subjects'; studyNav.subjectId = null; }
+  if (studyNav.level === 'items' && !curTop) { studyNav.level = curSub ? 'topics' : 'subjects'; studyNav.topicId = null; }
+
+  let bodyHTML = '';
+  let renderedItems = [];
+
+  if (q) {
+    renderedItems = filtered.filter(m => {
+      const si = getItemSubjectInfo(m);
+      const ti = getItemTopicInfo(m, si);
+      return `${m.title} ${si.name} ${ti.name} ${m.subject||''} ${m.description||''}`.toLowerCase().includes(q);
+    });
+    bodyHTML = `<div class="space-y-3">${renderedItems.map(renderMaterialCardHTML).join('') || `<p class="text-xs text-slate-500 text-center py-6">No materials matched "${esc(studyNav.search)}".</p>`}</div>`;
+  } else if (studyNav.level === 'subjects') {
+    bodyHTML = `
+      <div class="grid sm:grid-cols-2 gap-3">
+        ${hier.map(s => `
+          <button onclick="studyNav={level:'topics',subjectId:'${esc(s.id)}',topicId:null,search:''};renderPortal()" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 rounded-2xl p-4 text-left transition space-y-2">
+            <div class="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center"><i data-lucide="book-marked" class="w-5 h-5"></i></div>
+            <h3 class="font-extrabold text-sm leading-snug">${esc(s.name)}</h3>
+            <p class="text-[11px] text-slate-500">${s.topics.length} Topic${s.topics.length===1?'':'s'} • ${s.itemCount} Item${s.itemCount===1?'':'s'}</p>
+          </button>
+        `).join('') || `<p class="text-xs text-slate-500 col-span-full text-center py-8">No materials published yet.</p>`}
+      </div>`;
+  } else if (studyNav.level === 'topics' && curSub) {
+    bodyHTML = `
+      <div class="grid sm:grid-cols-2 gap-3">
+        ${curSub.topics.map(t => `
+          <button onclick="studyNav={level:'items',subjectId:'${esc(curSub.id)}',topicId:'${esc(t.id)}',search:''};renderPortal()" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-sky-400 rounded-2xl p-4 text-left transition flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <h4 class="font-bold text-sm truncate">${esc(t.name)}</h4>
+              <p class="text-[11px] text-slate-500 mt-0.5">${t.items.length} file${t.items.length===1?'':'s'}</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 shrink-0">Open →</span>
+          </button>
+        `).join('')}
+      </div>`;
+  } else if (studyNav.level === 'items' && curTop) {
+    renderedItems = curTop.items;
+    bodyHTML = `<div class="space-y-3">${renderedItems.map(renderMaterialCardHTML).join('')}</div>`;
+  }
+
+  // Trigger async lightweight Page 1 thumbnail generation for visible local/offline PDFs
+  if (renderedItems.length) {
+    setTimeout(() => renderedItems.forEach(m => ensurePdfThumbnail(m)), 120);
+  }
+
   return `
     <div class="flex gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 rounded-xl">
       ${['all','pdf','note','video'].map(k => `
         <button onclick="matFilter='${k}';renderPortal()" class="flex-1 py-1.5 rounded-lg text-xs font-bold capitalize ${matFilter===k?'bg-indigo-600 text-white':'text-slate-500'}">${k==='all'?'All':k+'s'}</button>
       `).join('')}
     </div>
-    <div class="space-y-3">
-      ${list.map(m => {
-        const badge = m.kind==='video'?'bg-rose-100 text-rose-700':m.kind==='note'?'bg-amber-100 text-amber-800':'bg-sky-100 text-sky-700';
-        return `
-          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
-            <div class="flex items-center gap-2">
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${badge}">${esc(m.kind)}</span>
-              <span class="text-[11px] text-slate-500">${esc(m.subject || '')} ${m.size ? '• ' + esc(m.size) : ''}</span>
-            </div>
-            <h3 class="font-bold text-sm">${esc(m.title)}</h3>
-            <p class="text-xs text-slate-500">${esc(m.description || '')}</p>
-            <div class="flex gap-2 pt-1">
-              <button onclick="openMaterialReader('${esc(m.id)}')" class="flex-1 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">${m.kind==='video'?'Watch Video':'Read Now'}</button>
-              ${m.pairedPdfUrl ? `<a href="${esc(m.pairedPdfUrl)}" target="_blank" class="px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-xs font-bold">PDF</a>` : ''}
-            </div>
-          </div>`;
-      }).join('') || `<p class="text-xs text-slate-500 text-center py-8">No materials published yet.</p>`}
+
+    <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-500">
+      <button onclick="studyNav={level:'subjects',subjectId:null,topicId:null,search:''};renderPortal()" class="hover:text-indigo-600 ${studyNav.level==='subjects'&&!q?'text-indigo-600':''}">Subjects</button>
+      ${curSub && !q ? `<span>/</span><button onclick="studyNav={level:'topics',subjectId:'${esc(curSub.id)}',topicId:null,search:''};renderPortal()" class="hover:text-indigo-600 ${studyNav.level==='topics'?'text-indigo-600':''}">${esc(curSub.name)}</button>` : ''}
+      ${curTop && !q ? `<span>/</span><span class="text-indigo-600">${esc(curTop.name)}</span>` : ''}
     </div>
+
+    <input value="${esc(studyNav.search)}" oninput="studyNav.search=this.value;renderPortal()" placeholder="Search subjects, topics, PDFs or videos..."
+      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+
+    ${bodyHTML}
   `;
 }
 
-async function openMaterialReader(id) {
-  const m = materials.find(x => x.id === id);
-  if (!m) return;
-  openModal(m.title, `<div id="readerBody" class="text-xs text-center py-8 text-slate-500">Loading...</div>`, 'max-w-3xl');
-  const body = document.getElementById('readerBody');
-  let html = '';
+// =============================================================================
+// VIEW: SAVED / REVISE LATER (Bookmarked PDFs & Bookmarked Questions)
+// =============================================================================
+function viewSaved() {
+  if (isExpired()) return lockedCard('Saved / Revise Later');
+  const savedPdfs = bookmarks.pdfIds.map(id => materials.find(m => m.id === id)).filter(Boolean);
+  return `
+    <div class="flex items-center justify-between">
+      <h2 class="font-extrabold text-base">Saved / Revise Later</h2>
+      <span class="text-[11px] font-bold text-slate-500">${savedPdfs.length} PDFs • ${bookmarks.questions.length} Qs</span>
+    </div>
+    <div class="flex gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 rounded-xl text-xs font-bold">
+      <button onclick="savedFilter='pdfs';renderPortal()" class="flex-1 py-1.5 rounded-lg ${savedFilter==='pdfs'?'bg-indigo-600 text-white':'text-slate-500'}">Bookmarked PDFs (${savedPdfs.length})</button>
+      <button onclick="savedFilter='questions';renderPortal()" class="flex-1 py-1.5 rounded-lg ${savedFilter==='questions'?'bg-indigo-600 text-white':'text-slate-500'}">Saved Questions (${bookmarks.questions.length})</button>
+    </div>
+    ${savedFilter === 'pdfs' ? `
+      <div class="space-y-3">
+        ${savedPdfs.map(renderMaterialCardHTML).join('') || `<p class="text-xs text-slate-500 text-center py-8">Tap ☆ on any PDF or inside the PDF viewer to save it here.</p>`}
+      </div>` : `
+      <div class="space-y-3">
+        ${bookmarks.questions.map((q, i) => `
+          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-1.5 text-xs">
+            <div class="flex items-start justify-between gap-2">
+              <p class="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 truncate">${esc(q.testTitle || q.topicName || 'Saved Question')}</p>
+              <button onclick="bookmarks.questions.splice(${i},1);saveBookmarks();renderPortal()" class="text-rose-500 text-[11px] font-bold shrink-0">Remove</button>
+            </div>
+            <p class="font-bold leading-snug">${esc(q.text)}</p>
+            <p class="text-emerald-700 dark:text-emerald-400"><b>Answer:</b> ${esc((q.options||[])[q.correctIndex] || '')}</p>
+            ${q.explanation ? `<p class="text-slate-600 dark:text-slate-300 text-[11px]">💡 ${esc(q.explanation)}</p>` : ''}
+          </div>
+        `).join('') || `<p class="text-xs text-slate-500 text-center py-8">Tap ☆ on any question during a test or review to bookmark it here.</p>`}
+      </div>`}
+  `;
+}
 
-  if (m.url) {
-    html = `<iframe src="${esc(toEmbedUrl(m.url))}" class="w-full h-[65vh] rounded-xl border border-slate-200 dark:border-slate-700" allowfullscreen></iframe>`;
-  } else if (m.chunked && isCloud && db && m.chunkCount > 0) {
+// =============================================================================
+// FULL-SCREEN IN-APP PDF.JS PREVIEW MODAL (Zero Forced Downloads!)
+// =============================================================================
+function extractDriveFileId(url) {
+  const m = String(url || '').match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : null;
+}
+
+function dataUrlToUint8Array(dataUrl) {
+  const parts = String(dataUrl).split(',');
+  const b64 = parts[1] || parts[0];
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function ensurePdfThumbnail(m) {
+  if (!m || m.kind === 'video' || pdfThumbsCache[m.id] || typeof pdfjsLib === 'undefined') return;
+  const cachedThumb = await idbCacheGet('thumbs', m.id);
+  if (cachedThumb && cachedThumb.dataUrl) {
+    pdfThumbsCache[m.id] = cachedThumb.dataUrl;
+    const el = document.getElementById(`pdfThumb-${m.id}`);
+    if (el) el.innerHTML = `<img src="${cachedThumb.dataUrl}" class="w-full h-full object-cover" alt="Page 1" />`;
+    return;
+  }
+  const offline = await idbCacheGet('pdfs', m.id);
+  if (!offline || !offline.bytes) return;
+  try {
+    const doc = await pdfjsLib.getDocument({ data: offline.bytes.slice(0) }).promise;
+    const page = await doc.getPage(1);
+    const vp = page.getViewport({ scale: 0.35 });
+    const cv = document.createElement('canvas');
+    cv.width = vp.width; cv.height = vp.height;
+    await page.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+    const dataUrl = cv.toDataURL('image/jpeg', 0.65);
+    pdfThumbsCache[m.id] = dataUrl;
+    await idbCachePut('thumbs', { id: m.id, dataUrl, updatedAt: Date.now() });
+    const el = document.getElementById(`pdfThumb-${m.id}`);
+    if (el) el.innerHTML = `<img src="${dataUrl}" class="w-full h-full object-cover" alt="Page 1" />`;
+  } catch (e) {}
+}
+
+function saveLastReadPage(matId, page, total) {
+  if (!matId || !page) return;
+  pdfLastPages[matId] = { page: Number(page), total: Number(total || 1), updatedAt: Date.now() };
+  try { localStorage.setItem(PDF_LAST_PAGE_KEY, JSON.stringify(pdfLastPages)); } catch (e) {}
+}
+
+function closePdfViewer() {
+  if (activePdfState && activePdfState.pdfDoc) {
+    try { activePdfState.pdfDoc.destroy(); } catch (e) {}
+  }
+  activePdfState = null;
+  WakeLockManager.release('pdf');
+  const root = document.getElementById('pdfViewerRoot');
+  if (root) root.innerHTML = '';
+}
+
+function openUrlInViewer(url, title = 'PDF Preview', allowDownload = true) {
+  openMaterialReader(null, { id: 'EXT-' + hashSid(url), kind: 'pdf', title, url, allowDownload, subject: 'Notes' });
+}
+
+async function openMaterialReader(id, adhocMat = null) {
+  const m = adhocMat || materials.find(x => x.id === id);
+  if (!m) return;
+  recordStudentActivity('pdf_read');
+
+  const sInfo = getItemSubjectInfo(m);
+  const tInfo = getItemTopicInfo(m, sInfo);
+  const allowDownload = m.allowDownload !== false;
+  const savedLast = pdfLastPages[m.id] ? Number(pdfLastPages[m.id].page || 1) : 1;
+  const isOffline = offlinePdfIds.has(m.id);
+
+  activePdfState = {
+    mat: m,
+    pdfDoc: null,
+    page: savedLast,
+    numPages: 0,
+    zoom: 1.0,
+    rawBytes: null,
+    sourceKind: 'loading',
+    canCacheOffline: false
+  };
+  WakeLockManager.acquire('pdf');
+
+  const root = document.getElementById('pdfViewerRoot');
+  root.innerHTML = `
+    <div id="pdfViewerShell" class="fixed inset-0 z-[95] flex flex-col ${examPrefs.eyeComfort ? 'eye-comfort-surface' : 'bg-slate-900 text-white'}">
+      <div class="px-3 py-2.5 bg-slate-950/90 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+        <button onclick="closePdfViewer()" class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold shrink-0">← Back</button>
+        <div class="min-w-0 flex-1 text-center">
+          <p class="font-bold text-xs text-white truncate">${esc(m.title)}</p>
+          <p class="text-[10px] text-slate-300 truncate">${esc(sInfo.name)} › ${esc(tInfo.name)}</p>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button id="pdfEyeBtn" onclick="toggleEyeComfort()" title="Eye-Comfort Dark Mode" class="px-2 py-1 rounded-lg text-[11px] font-bold ${examPrefs.eyeComfort ? 'bg-amber-400 text-slate-900' : 'bg-white/15 text-white'}">👁</button>
+          ${!adhocMat ? `<button id="pdfViewerBmBtn" onclick="togglePdfBookmark('${esc(m.id)}', true)" class="px-2 py-1 rounded-lg bg-white/15 text-white text-[11px] font-bold">${isPdfBookmarked(m.id) ? '★ Saved' : '☆ Save'}</button>` : ''}
+        </div>
+      </div>
+
+      <!-- Resume Toast / Controls Bar -->
+      <div id="pdfResumeBanner" class="hidden px-3 py-1.5 bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-between"></div>
+      <div id="pdfControlsBar" class="hidden px-3 py-2 bg-slate-950/80 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold shrink-0">
+        <div class="flex items-center gap-1.5">
+          <button onclick="pdfStepPage(-1)" class="px-2.5 py-1 rounded-lg bg-white/15">Prev</button>
+          <span id="pdfPageIndicator" class="font-mono px-2">1 / 1</span>
+          <button onclick="pdfStepPage(1)" class="px-2.5 py-1 rounded-lg bg-white/15">Next</button>
+        </div>
+        <div class="flex items-center gap-1">
+          <button onclick="pdfSetZoom(-0.2)" class="px-2 py-1 rounded-lg bg-white/15">−</button>
+          <button onclick="pdfSetZoom(0)" class="px-2 py-1 rounded-lg bg-white/15">Fit</button>
+          <button onclick="pdfSetZoom(0.2)" class="px-2 py-1 rounded-lg bg-white/15">+</button>
+        </div>
+      </div>
+
+      <!-- Main Viewer Area -->
+      <div id="pdfCanvasContainer" class="flex-1 overflow-auto p-3 flex flex-col items-center gap-3 ${examPrefs.eyeComfort ? 'eye-comfort-canvas' : ''}">
+        <div class="py-16 text-center space-y-2 text-xs text-slate-300">
+          <div class="w-8 h-8 mx-auto rounded-full border-2 border-indigo-400 border-t-transparent animate-spin"></div>
+          <p>Opening preview inside app...</p>
+        </div>
+      </div>
+
+      <!-- Footer Secondary Actions (Offline Cache & Optional Download) -->
+      <div id="pdfFooterBar" class="px-3 py-2.5 bg-slate-950/90 border-t border-white/10 flex flex-wrap items-center justify-center gap-2 text-xs shrink-0">
+        <button id="pdfOfflineBtn" onclick="toggleOfflinePdfCopy()" class="hidden px-3 py-1.5 rounded-xl bg-emerald-600/90 text-white font-bold">${isOffline ? '✓ Offline Ready (Remove)' : 'Save Offline in App'}</button>
+        ${allowDownload ? `<button id="pdfDownloadBtn" onclick="downloadCurrentPdf()" class="hidden px-3 py-1.5 rounded-xl bg-white/15 text-white font-bold">Download PDF</button>` : `<span class="text-[10px] text-slate-400">🔒 View-only (download disabled by Admin)</span>`}
+        ${m.url && !extractDriveFileId(m.url) ? `<a href="${esc(m.url)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-white/10 text-slate-200 font-semibold">Open Externally</a>` : ''}
+      </div>
+    </div>
+  `;
+
+  const container = document.getElementById('pdfCanvasContainer');
+
+  // VIDEO handling (iframe)
+  if (m.kind === 'video' && m.url) {
+    container.innerHTML = `<iframe src="${esc(toEmbedUrl(m.url, 'video'))}" class="w-full h-[70vh] max-w-4xl rounded-xl border border-white/15 bg-black" allowfullscreen></iframe>
+      ${m.pairedPdfUrl ? `<button onclick="openUrlInViewer('${esc(m.pairedPdfUrl)}','${esc(m.title)} (Notes PDF)',${allowDownload})" class="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-bold">Open Companion Notes PDF</button>` : ''}`;
+    return;
+  }
+
+  // 1. Offline IndexedDB cached PDF bytes (instant, works offline!)
+  const cached = await idbCacheGet('pdfs', m.id);
+  if (cached && cached.bytes && typeof pdfjsLib !== 'undefined') {
+    activePdfState.rawBytes = cached.bytes;
+    activePdfState.canCacheOffline = true;
+    activePdfState.sourceKind = 'offline';
+    await renderPdfBytesWithPdfJs(cached.bytes);
+    return;
+  }
+
+  // 2. Uploaded chunked PDF (IndexedDB local or Firestore material_chunks)
+  if (m.chunked) {
     try {
-      const parts = [];
-      for (let i = 0; i < m.chunkCount; i++) {
-        const doc = await db.collection('material_chunks').doc(`${m.id}_${i}`).get();
-        if (doc.exists) parts.push(doc.data().data);
+      let dataUrl = null;
+      if (isCloud && db && m.chunkCount > 0) {
+        const parts = [];
+        for (let i = 0; i < m.chunkCount; i++) {
+          const doc = await db.collection('material_chunks').doc(`${m.id}_${i}`).get();
+          if (doc.exists) parts.push(doc.data().data);
+        }
+        dataUrl = parts.join('');
       }
-      const dataUrl = parts.join('');
-      html = `<iframe src="${dataUrl}" class="w-full h-[65vh] rounded-xl border border-slate-200 dark:border-slate-700"></iframe>
-              <a href="${dataUrl}" download="${esc(m.title)}.pdf" class="block mt-3 py-2.5 rounded-xl bg-indigo-600 text-white font-bold text-center">Download PDF</a>`;
+      if (!dataUrl) throw new Error('PDF chunks not available yet.');
+      const bytes = dataUrlToUint8Array(dataUrl);
+      activePdfState.rawBytes = bytes;
+      activePdfState.canCacheOffline = true;
+      activePdfState.sourceKind = 'chunked';
+      await renderPdfBytesWithPdfJs(bytes);
+      return;
     } catch (e) {
-      html = `<p class="text-rose-500">Could not load PDF chunks: ${esc(e.message)}</p>`;
+      container.innerHTML = `<div class="p-6 text-center text-xs text-rose-300 space-y-2"><p>Could not load PDF: ${esc(e.message)}</p></div>`;
+      return;
     }
-  } else {
-    html = `<div class="text-left space-y-2 p-4 rounded-xl bg-slate-50 dark:bg-slate-800">
-      <p class="font-semibold">${esc(m.description || '')}</p>
-      <ul class="list-disc pl-5 space-y-1">${(m.highlights||[]).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
-    </div>`;
   }
-  if (m.pairedPdfUrl) {
-    html += `<div class="mt-3 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 flex items-center justify-between"><span class="font-semibold">Companion Notes PDF</span><a href="${esc(m.pairedPdfUrl)}" target="_blank" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold">Open PDF</a></div>`;
+
+  // 3. Google Drive share link -> responsive /preview iframe
+  const driveId = extractDriveFileId(m.url);
+  if (driveId) {
+    const previewUrl = `https://drive.google.com/file/d/${driveId}/preview`;
+    container.innerHTML = `<iframe src="${esc(previewUrl)}" class="w-full flex-1 min-h-[70vh] max-w-4xl rounded-xl border border-white/15 bg-white" allowfullscreen></iframe>
+      <p class="text-[10px] text-slate-400">Offline in-app caching isn't available for Google Drive iframe links.</p>`;
+    if (allowDownload) {
+      const dl = document.getElementById('pdfDownloadBtn');
+      if (dl) dl.classList.remove('hidden');
+    }
+    return;
   }
-  if (body) body.innerHTML = html;
+
+  // 4. External PDF URL -> try PDF.js first; fallback to Google Docs Viewer (gview) on CORS block
+  if (m.url) {
+    try {
+      if (typeof pdfjsLib === 'undefined') throw new Error('PDF.js unavailable');
+      const res = await fetch(m.url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      activePdfState.rawBytes = buf;
+      activePdfState.canCacheOffline = true;
+      activePdfState.sourceKind = 'url';
+      await renderPdfBytesWithPdfJs(buf);
+      return;
+    } catch (e) {
+      const gviewUrl = `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(m.url)}`;
+      container.innerHTML = `<iframe src="${esc(gviewUrl)}" class="w-full flex-1 min-h-[70vh] max-w-4xl rounded-xl border border-white/15 bg-white"></iframe>
+        <p class="text-[10px] text-slate-400 text-center">Opened via embedded fallback viewer (source blocked direct canvas/offline fetch).</p>`;
+      if (allowDownload) {
+        const dl = document.getElementById('pdfDownloadBtn');
+        if (dl) dl.classList.remove('hidden');
+      }
+      return;
+    }
+  }
+
+  // 5. Text-only highlights fallback
+  container.innerHTML = `<div class="w-full max-w-2xl p-5 rounded-2xl bg-white/10 text-left space-y-2 text-xs">
+    <p class="font-bold text-sm">${esc(m.title)}</p>
+    <p class="text-slate-200">${esc(m.description || '')}</p>
+    <ul class="list-disc pl-5 space-y-1 text-slate-200">${(m.highlights||[]).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
+  </div>`;
+}
+
+async function renderPdfBytesWithPdfJs(uint8Bytes) {
+  if (!activePdfState) return;
+  const container = document.getElementById('pdfCanvasContainer');
+  try {
+    const pdfDoc = await pdfjsLib.getDocument({ data: uint8Bytes.slice(0) }).promise;
+    if (!activePdfState) { pdfDoc.destroy(); return; }
+    activePdfState.pdfDoc = pdfDoc;
+    activePdfState.numPages = pdfDoc.numPages;
+    const saved = pdfLastPages[activePdfState.mat.id];
+    const startPage = saved && saved.page > 1 && saved.page <= pdfDoc.numPages ? saved.page : 1;
+    activePdfState.page = startPage;
+
+    const controls = document.getElementById('pdfControlsBar');
+    if (controls) controls.classList.remove('hidden');
+    const offBtn = document.getElementById('pdfOfflineBtn');
+    if (offBtn && activePdfState.canCacheOffline) offBtn.classList.remove('hidden');
+    const dlBtn = document.getElementById('pdfDownloadBtn');
+    if (dlBtn && activePdfState.mat.allowDownload !== false) dlBtn.classList.remove('hidden');
+
+    if (startPage > 1) {
+      const rb = document.getElementById('pdfResumeBanner');
+      if (rb) {
+        rb.innerHTML = `<span>Resumed at Page ${startPage} of ${pdfDoc.numPages}</span><button onclick="pdfJumpToPage(1)" class="underline">Go to Page 1</button>`;
+        rb.classList.remove('hidden');
+      }
+    }
+
+    await renderCurrentPdfPage();
+    // Save Page 1 thumbnail quietly
+    if (!pdfThumbsCache[activePdfState.mat.id]) {
+      try {
+        const p1 = await pdfDoc.getPage(1);
+        const vp = p1.getViewport({ scale: 0.35 });
+        const cv = document.createElement('canvas');
+        cv.width = vp.width; cv.height = vp.height;
+        await p1.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        const dataUrl = cv.toDataURL('image/jpeg', 0.65);
+        pdfThumbsCache[activePdfState.mat.id] = dataUrl;
+        await idbCachePut('thumbs', { id: activePdfState.mat.id, dataUrl, updatedAt: Date.now() });
+      } catch (e) {}
+    }
+  } catch (e) {
+    if (container) container.innerHTML = `<div class="p-6 text-center text-xs text-rose-300 space-y-2"><p>Could not render PDF pages: ${esc(e.message)}</p></div>`;
+  }
+}
+
+async function renderCurrentPdfPage() {
+  if (!activePdfState || !activePdfState.pdfDoc) return;
+  const container = document.getElementById('pdfCanvasContainer');
+  const ind = document.getElementById('pdfPageIndicator');
+  const { pdfDoc, page, numPages, zoom } = activePdfState;
+  if (ind) ind.textContent = `${page} / ${numPages}`;
+  saveLastReadPage(activePdfState.mat.id, page, numPages);
+
+  const p = await pdfDoc.getPage(page);
+  const availW = Math.max(280, (container ? container.clientWidth : window.innerWidth) - 24);
+  const baseVp = p.getViewport({ scale: 1 });
+  const fitScale = Math.min(2.2, availW / baseVp.width);
+  const finalScale = Math.max(0.5, fitScale * zoom);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const vp = p.getViewport({ scale: finalScale });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(vp.width * dpr);
+  canvas.height = Math.floor(vp.height * dpr);
+  canvas.style.width = `${Math.floor(vp.width)}px`;
+  canvas.style.height = `${Math.floor(vp.height)}px`;
+  canvas.className = 'rounded-lg shadow-2xl bg-white max-w-none';
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  if (container) {
+    container.innerHTML = '';
+    container.appendChild(canvas);
+    container.scrollTop = 0;
+  }
+  await p.render({ canvasContext: ctx, viewport: vp }).promise;
+}
+
+function pdfStepPage(delta) {
+  if (!activePdfState || !activePdfState.pdfDoc) return;
+  const next = Math.max(1, Math.min(activePdfState.numPages, activePdfState.page + delta));
+  if (next === activePdfState.page) return;
+  activePdfState.page = next;
+  renderCurrentPdfPage();
+}
+
+function pdfJumpToPage(p) {
+  if (!activePdfState || !activePdfState.pdfDoc) return;
+  activePdfState.page = Math.max(1, Math.min(activePdfState.numPages, Number(p) || 1));
+  const rb = document.getElementById('pdfResumeBanner');
+  if (rb) rb.classList.add('hidden');
+  renderCurrentPdfPage();
+}
+
+function pdfSetZoom(delta) {
+  if (!activePdfState || !activePdfState.pdfDoc) return;
+  activePdfState.zoom = delta === 0 ? 1.0 : Math.max(0.6, Math.min(2.4, Number((activePdfState.zoom + delta).toFixed(2))));
+  renderCurrentPdfPage();
+}
+
+async function toggleOfflinePdfCopy() {
+  if (!activePdfState) return;
+  const id = activePdfState.mat.id;
+  const btn = document.getElementById('pdfOfflineBtn');
+  if (offlinePdfIds.has(id)) {
+    await idbCacheDelete('pdfs', id);
+    await refreshOfflinePdfMeta();
+    if (btn) btn.textContent = 'Save Offline in App';
+    showToast('Offline copy removed.', 'info');
+  } else if (activePdfState.rawBytes) {
+    const ok = await idbCachePut('pdfs', { id, title: activePdfState.mat.title, bytes: activePdfState.rawBytes, size: activePdfState.rawBytes.byteLength, savedAt: Date.now() });
+    await refreshOfflinePdfMeta();
+    if (ok) {
+      if (btn) btn.textContent = '✓ Offline Ready (Remove)';
+      showToast('Saved offline inside app! Opens without internet ✓', 'success');
+    } else {
+      showToast('Could not save offline copy (storage full?).', 'error');
+    }
+  }
+  if (currentTab === 'study' || currentTab === 'saved') renderPortal();
+}
+
+function downloadCurrentPdf() {
+  if (!activePdfState || activePdfState.mat.allowDownload === false) return;
+  const safeName = (activePdfState.mat.title || 'SuperStudyPDF').replace(/[^a-zA-Z0-9_-]+/g, '_') + '.pdf';
+  if (activePdfState.rawBytes) {
+    const blob = new Blob([activePdfState.rawBytes], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = safeName; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return;
+  }
+  if (activePdfState.mat.url) {
+    const driveId = extractDriveFileId(activePdfState.mat.url);
+    const dlUrl = driveId ? `https://drive.google.com/uc?export=download&id=${driveId}` : activePdfState.mat.url;
+    window.open(dlUrl, '_blank', 'noopener');
+  }
 }
 
 // =============================================================================
@@ -1750,10 +3385,63 @@ function viewNotices() {
 // =============================================================================
 // VIEW: PROFILE, RECEIPTS, SANITIZED SEAT MAP, DESK REQUESTS & PIN UPDATE
 // =============================================================================
+function generateQrSvgMarkup(payload, size = 140) {
+  if (typeof qrcode === 'undefined') {
+    return `<div class="w-28 h-28 rounded-xl bg-slate-100 flex items-center justify-center text-[10px] font-mono text-slate-500 p-2 text-center">QR: ${esc(payload)}</div>`;
+  }
+  const qr = qrcode(0, 'M');
+  qr.addData(payload);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }).replace('<svg ', `<svg width="${size}" height="${size}" class="rounded-lg bg-white p-1" `);
+}
+
+function openMyDigitalIdCard() {
+  if (!me) return;
+  const info = getMembershipInfo();
+  const payload = JSON.stringify({ app: 'SSL', id: me.id, branch: me.branchId, seat: me.seatNumber || '', exp: me.membershipExpiry || '' });
+  const qrSvg = generateQrSvgMarkup(payload, 132);
+  openModal('Digital Student ID Card', `
+    <div class="space-y-4 text-xs">
+      <div class="rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-600 to-slate-900 text-white p-5 shadow-xl space-y-4">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <p class="text-[10px] uppercase tracking-widest text-indigo-200 font-bold">${esc(meta.libraryName || 'Super Study Library')}</p>
+            <p class="text-[11px] text-indigo-100 font-semibold">${esc(myBranchName())}</p>
+          </div>
+          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${info.pill}">${esc(info.label)}</span>
+        </div>
+        <div class="flex items-center gap-3.5">
+          <div class="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center text-lg font-extrabold shrink-0">
+            ${esc((me.name || 'S').split(/\s+/).map(p => p[0]).slice(0,2).join('').toUpperCase())}
+          </div>
+          <div class="min-w-0">
+            <h3 class="text-lg font-extrabold truncate">${esc(me.name)}</h3>
+            <p class="text-xs font-mono text-indigo-100">${esc(me.id)}</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-2 pt-3 border-t border-white/15">
+          <div><p class="text-[9px] uppercase text-indigo-200">Seat</p><p class="font-mono font-extrabold text-sm">${esc(me.seatNumber || '—')}</p></div>
+          <div><p class="text-[9px] uppercase text-indigo-200">Shift</p><p class="font-bold">${esc(me.planType || 'Full Day')}</p></div>
+          <div><p class="text-[9px] uppercase text-indigo-200">Valid Till</p><p class="font-bold">${fmtDate(me.membershipExpiry)}</p></div>
+        </div>
+        <div class="bg-white rounded-2xl p-3 flex items-center justify-between gap-3 text-slate-800">
+          <div class="text-[10px] space-y-0.5">
+            <p class="font-extrabold uppercase tracking-wider text-indigo-700">Verified Member QR</p>
+            <p class="text-slate-500">Show at library desk for check-in verification.</p>
+            ${Number(me.dueAmount || 0) > 0 ? `<p class="text-rose-600 font-bold">Due Balance: ${fmtINR(me.dueAmount)}</p>` : `<p class="text-emerald-600 font-bold">No Fee Due ✓</p>`}
+          </div>
+          <div class="w-24 h-24 shrink-0">${qrSvg}</div>
+        </div>
+      </div>
+    </div>
+  `);
+}
+
 function viewProfile() {
   const dueAmt = Math.max(0, Number((me && me.dueAmount) || 0));
+  const myDev = getOrCreateDeviceInfo();
   return `
-    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
       <div class="flex items-center justify-between gap-3">
         <div class="min-w-0">
           <h2 class="font-extrabold text-base truncate">${esc(me.name)}</h2>
@@ -1762,6 +3450,14 @@ function viewProfile() {
         <button onclick="handleLogout()" class="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-bold shrink-0">Logout</button>
       </div>
       ${me.address ? `<p class="text-xs text-slate-600 dark:text-slate-300 pt-2 border-t border-slate-100 dark:border-slate-800"><b>Address:</b> ${esc(me.address)}</p>` : ''}
+      <div class="flex flex-wrap gap-2 pt-1">
+        <button onclick="openMyDigitalIdCard()" class="flex-1 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-bold inline-flex items-center justify-center gap-1.5">
+          <i data-lucide="qr-code" class="w-4 h-4"></i> View Digital ID Card
+        </button>
+        <button onclick="switchTab('notices')" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1">
+          <i data-lucide="bell" class="w-3.5 h-3.5"></i> Notices
+        </button>
+      </div>
     </div>
 
     ${dueAmt > 0 ? `
@@ -1773,6 +3469,15 @@ function viewProfile() {
         <button onclick="whatsappAdminDue()" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0">Pay / Ping</button>
       </div>
     ` : ''}
+
+    <!-- Offline PDF Storage Panel -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3 text-xs">
+      <div class="min-w-0">
+        <h3 class="font-bold text-sm">Offline PDF Storage</h3>
+        <p class="text-[11px] text-slate-500">${offlinePdfStats.count} PDF${offlinePdfStats.count===1?'':'s'} cached inside app • ${fmtBytes(offlinePdfStats.totalBytes)}</p>
+      </div>
+      <button onclick="clearAllOfflinePdfs()" ${offlinePdfStats.count ? '' : 'disabled style="opacity:.5"'} class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-rose-600 font-bold shrink-0">Clear Offline PDFs</button>
+    </div>
 
     <!-- Report Desk Issue / Support Complaint Box -->
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
@@ -1842,18 +3547,20 @@ function viewProfile() {
       }).join('') || `<p class="text-xs text-slate-500 py-3 text-center">No receipts yet.</p>`}
     </div>
 
-    <!-- Update Own PIN -->
-    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2">
+    <!-- Update Own PIN & Device Info -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5">
       <h3 class="font-bold text-sm">Change My Access Code (PIN)</h3>
       <form onsubmit="updateOwnPin(event)" class="flex gap-2 text-xs">
         <input id="newPinInput" minlength="4" maxlength="8" required placeholder="New 4-6 digit PIN" class="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
         <button type="submit" class="px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white font-bold">Update</button>
       </form>
+      <p class="text-[10px] text-slate-400">🔒 Bound Device: <b>${esc(me.activeDeviceLabel || myDev.label)}</b></p>
     </div>
 
-    <!-- App Version Footer -->
-    <div class="text-center pt-1 pb-2">
+    <!-- App Version & Update Check Footer -->
+    <div class="flex items-center justify-center gap-2 pt-1 pb-2">
       <span class="inline-block px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">SSL Student • ${esc(APP_VERSION)}</span>
+      <button onclick="checkForAppUpdate(true)" class="px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold">Check for Updates</button>
     </div>
   `;
 }
@@ -1962,6 +3669,7 @@ function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
 // =============================================================================
 if (localStorage.getItem(THEME_KEY) === '1') document.documentElement.classList.add('dark');
 initFirebase();
+initCapacitorBackButton();
 lucide.createIcons();
 restoreSession();
 </script>

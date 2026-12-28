@@ -48,7 +48,7 @@ service cloud.firestore {
     // STUDENT RECORDS (keyed by 10-digit mobile number)
     // - `get`: allowed so student login can look up ONLY their own doc.
     // - `list`: ADMIN ONLY (prevents dumping all students' phones/PINs).
-    // - Student `update`: restricted strictly to accessCode / pinUpdatedAt.
+    // - Student `update`: restricted strictly to own PIN and device-binding fields.
     // -----------------------------------------------------------------
     match /students/{mobile} {
       allow get: if isAdmin() || isTenDigitMobile(mobile);
@@ -57,7 +57,12 @@ service cloud.firestore {
       allow update: if isAdmin() || (
         isTenDigitMobile(mobile) &&
         request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['accessCode', 'pinUpdatedAt', 'updatedAt']) &&
+          .hasOnly([
+            'accessCode', 'pinUpdatedAt', 'updatedAt',
+            'activeDeviceId', 'activeDeviceLabel', 'activeDeviceAt',
+            'deviceLockRequestedAt', 'deviceLockRequestedLabel',
+            'lastActivityAt', 'lastActivityType'
+          ]) &&
         request.resource.data.accessCode is string &&
         request.resource.data.accessCode.matches('^[0-9A-Za-z]{4,8}$')
       );
@@ -87,6 +92,21 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    match /subjects/{subjectId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /topics/{topicId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /daily_quizzes/{quizId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     match /tests/{testId} {
       allow read: if true;
       allow write: if isAdmin();
@@ -103,6 +123,21 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------
+    // ADMIN-ONLY OPERATIONS COLLECTIONS (waiting list, deposits, attendance)
+    // -----------------------------------------------------------------
+    match /admin_waiting_list/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /admin_deposits/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /attendance_logs/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------
     // TWO-WAY COLLECTIONS
     // -----------------------------------------------------------------
     // Fee receipts: read allowed for student's own query, write admin-only.
@@ -113,6 +148,7 @@ service cloud.firestore {
     }
 
     // Mock test attempts (sanitized leaderboard data: no mobile/PIN).
+    // Note: Student UI displays ONLY anonymized rank/count & own attempt.
     match /test_attempts/{attemptId} {
       allow read: if true;
       allow create: if isAdmin() || (
@@ -140,19 +176,19 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Student focus mode / study timer logs (no phone/PIN PII).
+    // Student focus mode / study timer / daily quiz logs (no phone/PIN PII).
     match /study_logs/{logId} {
       allow read: if true;
       allow create: if isAdmin() || (
         request.resource.data.studentId is string &&
         request.resource.data.branchId is string &&
         request.resource.data.durationMinutes is number &&
-        request.resource.data.durationMinutes >= 1
+        request.resource.data.durationMinutes >= 0
       );
       allow update, delete: if isAdmin();
     }
 
-    // Student auto Mistake Notebook (keyed by studentId; no collection listing).
+    // Student auto Mistake Notebook & Bookmarks (keyed by studentId; no collection listing).
     match /student_mistakes/{studentId} {
       allow get: if true;
       allow list: if isAdmin();

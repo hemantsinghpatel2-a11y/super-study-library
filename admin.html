@@ -38,6 +38,10 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
+  <!-- PDF.js for crisp In-App PDF preview -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Lightweight QR generator for Digital Student ID Cards -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
@@ -45,6 +49,7 @@
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
     .animate-in { animation: fadeIn 0.2s ease-out; }
+    .eye-comfort-canvas canvas { filter: invert(0.88) hue-rotate(180deg) brightness(0.92) contrast(0.92); }
     @media print {
       .no-print { display: none !important; }
       body { background: #fff !important; color: #000 !important; }
@@ -53,6 +58,7 @@
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200">
+<div id="pdfViewerRoot"></div>
 
 <div id="app" class="min-h-screen flex">
   <!-- Sidebar Overlay (Mobile) -->
@@ -573,6 +579,11 @@ function buildDefaultState() {
       studentAppUrl: window.location.href.replace(/admin\.html.*$/i, 'student.html').replace(/#.*$/, ''),
       darkMode: false,
       lastSyncAt: null,
+      lastSyncTimestamp: 0,
+      lastFullBackupAt: null,
+      absenceAlertDays: 3,
+      singleDeviceLockEnabled: true,
+      singleDevicePolicy: 'block',
       whatsappCredits: { total: 50, used: 0 },
       multiMonthDiscounts: { 1: 0, 2: 0, 3: 200, 4: 250, 6: 500, 12: 1200 },
       demoCleared: false
@@ -583,6 +594,12 @@ function buildDefaultState() {
     receipts: stamp(receipts),
     expenses: stamp(expenses),
     enquiries: stamp(enquiries),
+    waitingList: [],
+    deposits: [],
+    attendanceLogs: [],
+    subjects: [],
+    topics: [],
+    dailyQuizzes: [],
     tests: stamp(tests),
     testAttempts: stamp(testAttempts),
     materials: stamp(materials),
@@ -696,7 +713,7 @@ async function restoreLastSyncBackup() {
 
 function normalizeState(obj) {
   const fallback = 1; // Older records without updatedAt lose cleanly to newer timestamped edits
-  const keys = ['branches','seats','students','receipts','expenses','enquiries','tests','testAttempts','materials','notices','deskRequests','banners'];
+  const keys = ['branches','seats','students','receipts','expenses','enquiries','waitingList','deposits','attendanceLogs','subjects','topics','dailyQuizzes','tests','testAttempts','materials','notices','deskRequests','banners'];
   const out = { ...obj };
   keys.forEach(k => { out[k] = ensureRecordMeta(out[k] || [], fallback); });
   return out;
@@ -711,6 +728,14 @@ let materialKindFilter = 'all';
 let leaderboardTestFilter = 'ALL';
 let requestStatusFilter = 'Pending';
 let ledgerMonthFilter = todayIST().slice(0, 7); // Default: Current Month (YYYY-MM), or 'ALL'
+let dailyClosingDate = todayIST();
+let testSearchQuery = '';
+let testViewMode = 'tree'; // 'tree' | 'all'
+let matSearchQuery = '';
+let matViewMode = 'tree'; // 'tree' | 'all'
+let backupBannerDismissed = false;
+let availableUpdate = null;
+let adminPdfState = null;
 let chartRevenue = null;
 let chartOccupancy = null;
 
@@ -736,6 +761,12 @@ function loadState() {
         receipts: Array.isArray(parsed.receipts) ? parsed.receipts : (mergedSettings.demoCleared ? [] : def.receipts),
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : (mergedSettings.demoCleared ? [] : def.expenses),
         enquiries: Array.isArray(parsed.enquiries) ? parsed.enquiries : (mergedSettings.demoCleared ? [] : def.enquiries),
+        waitingList: Array.isArray(parsed.waitingList) ? parsed.waitingList : [],
+        deposits: Array.isArray(parsed.deposits) ? parsed.deposits : [],
+        attendanceLogs: Array.isArray(parsed.attendanceLogs) ? parsed.attendanceLogs : [],
+        subjects: Array.isArray(parsed.subjects) ? parsed.subjects : [],
+        topics: Array.isArray(parsed.topics) ? parsed.topics : [],
+        dailyQuizzes: Array.isArray(parsed.dailyQuizzes) ? parsed.dailyQuizzes : [],
         tests: Array.isArray(parsed.tests) ? parsed.tests : (mergedSettings.demoCleared ? [] : def.tests),
         testAttempts: Array.isArray(parsed.testAttempts) ? parsed.testAttempts : (mergedSettings.demoCleared ? [] : def.testAttempts),
         materials: Array.isArray(parsed.materials) ? parsed.materials : (mergedSettings.demoCleared ? [] : def.materials),
@@ -789,6 +820,9 @@ function mirrorSharedLocalSnapshot() {
     localStorage.setItem(SHARED_PREFIX + 'seats', JSON.stringify(sanitizedSeats));
     localStorage.setItem(SHARED_PREFIX + 'students', JSON.stringify(activeOnly(state.students)));
     localStorage.setItem(SHARED_PREFIX + 'notices', JSON.stringify(activeOnly(state.notices)));
+    localStorage.setItem(SHARED_PREFIX + 'subjects', JSON.stringify(activeOnly(state.subjects)));
+    localStorage.setItem(SHARED_PREFIX + 'topics', JSON.stringify(activeOnly(state.topics)));
+    localStorage.setItem(SHARED_PREFIX + 'daily_quizzes', JSON.stringify(activeOnly(state.dailyQuizzes)));
     localStorage.setItem(SHARED_PREFIX + 'tests', JSON.stringify(activeOnly(state.tests)));
     localStorage.setItem(SHARED_PREFIX + 'attempts', JSON.stringify(activeOnly(state.testAttempts)));
     localStorage.setItem(SHARED_PREFIX + 'materials', JSON.stringify(activeOnly(state.materials)));
@@ -1087,35 +1121,54 @@ const CloudBridge = {
       return;
     }
     await savePreSyncBackup('Before Smart Push Sync');
-    showToast('Backup saved. Running Smart Merge Push...', 'info');
-    return this.runSmartSync('push');
+    showToast('Backup saved. Running Delta Smart Push...', 'info');
+    return this.runSmartSync('push', false);
   },
 
-  // Safe timestamp-based Smart Merge Pull (replaces blind overwrite Pull Latest)
-  async pullAllFromCloud() {
+  // Safe timestamp-based Delta Pull (with optional forceFull = true)
+  async pullAllFromCloud(forceFull = false) {
     if (!this.connected || !this.db) {
       showToast('Firebase is not configured yet.', 'warning');
       return;
     }
-    await savePreSyncBackup('Before Smart Pull Sync');
-    showToast('Backup saved. Running Smart Merge Pull...', 'info');
-    return this.runSmartSync('pull');
+    await savePreSyncBackup(forceFull ? 'Before Force Full Pull' : 'Before Smart Delta Pull');
+    showToast(forceFull ? 'Backup saved. Running Force Full Pull...' : 'Backup saved. Running Delta Pull...', 'info');
+    return this.runSmartSync('pull', forceFull);
   },
 
-  async runSmartSync(mode = 'push') {
+  async runSmartSync(mode = 'push', forceFull = false) {
     this.applyingRemote = true;
+    const prevSyncTs = Number(state.settings.lastSyncTimestamp || 0);
+    const useDelta = !forceFull && mode === 'pull' && prevSyncTs > 0;
+    const syncStartedAt = Date.now();
     try {
       const fetchCol = async (name) => {
         try {
-          const snap = await this.db.collection(name).get();
+          let snap;
+          if (useDelta) {
+            try {
+              snap = await this.db.collection(name).where('updatedAt', '>', prevSyncTs).get();
+            } catch (deltaErr) {
+              console.warn(`Delta query fallback to full pull for ${name}:`, deltaErr.message);
+              snap = await this.db.collection(name).get();
+            }
+          } else {
+            snap = await this.db.collection(name).get();
+          }
           return snap.docs.map(d => ({ id: d.id, ...d.data() }));
         } catch (e) { console.warn(`Sync fetch ${name} skipped:`, e.message); return null; }
       };
 
-      const [rBranches, rWifi, rSeats, rStudents, rReceipts, rExpenses, rEnquiries, rTests, rAttempts, rMaterials, rNotices, rRequests, rBanners] = await Promise.all([
+      const [
+        rBranches, rWifi, rSeats, rStudents, rReceipts, rExpenses, rEnquiries,
+        rWaiting, rDeposits, rAttendance, rSubjects, rTopics, rDailyQuizzes,
+        rTests, rAttempts, rMaterials, rNotices, rRequests, rBanners
+      ] = await Promise.all([
         fetchCol('branches'), fetchCol('branch_wifi'), fetchCol('seat_map'),
         fetchCol('students'), fetchCol('receipts'), fetchCol('admin_expenses'),
-        fetchCol('admin_enquiries'), fetchCol('tests'), fetchCol('test_attempts'),
+        fetchCol('admin_enquiries'), fetchCol('admin_waiting_list'), fetchCol('admin_deposits'),
+        fetchCol('attendance_logs'), fetchCol('subjects'), fetchCol('topics'),
+        fetchCol('daily_quizzes'), fetchCol('tests'), fetchCol('test_attempts'),
         fetchCol('materials'), fetchCol('notices'), fetchCol('desk_requests'),
         fetchCol('banners')
       ]);
@@ -1164,6 +1217,12 @@ const CloudBridge = {
       mergeStandard('receipts', 'receipts', rReceipts, (a, b) => (b.date || '').localeCompare(a.date || ''));
       mergeStandard('expenses', 'admin_expenses', rExpenses, (a, b) => (b.date || '').localeCompare(a.date || ''));
       mergeStandard('enquiries', 'admin_enquiries', rEnquiries);
+      mergeStandard('waitingList', 'admin_waiting_list', rWaiting, (a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      mergeStandard('deposits', 'admin_deposits', rDeposits, (a, b) => (b.paidDate || '').localeCompare(a.paidDate || ''));
+      mergeStandard('attendanceLogs', 'attendance_logs', rAttendance, (a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      mergeStandard('subjects', 'subjects', rSubjects, (a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)));
+      mergeStandard('topics', 'topics', rTopics, (a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)));
+      mergeStandard('dailyQuizzes', 'daily_quizzes', rDailyQuizzes, (a, b) => (b.date || '').localeCompare(a.date || ''));
       mergeStandard('tests', 'tests', rTests);
       mergeStandard('testAttempts', 'test_attempts', rAttempts, (a, b) => (b.submittedAt || 0) - (a.submittedAt || 0));
       mergeStandard('materials', 'materials', rMaterials);
@@ -1183,10 +1242,11 @@ const CloudBridge = {
       }
 
       state.settings.lastSyncAt = nowISTString();
+      state.settings.lastSyncTimestamp = syncStartedAt;
       saveLocalState();
       render();
       if (document.getElementById('cloudModalContent')) openCloudModal();
-      showToast(`Smart Sync ✓ — Kept ${pulledTotal} newer cloud, Pushed ${pushedTotal} newer local (0 wiped)`, 'success');
+      showToast(`${useDelta ? 'Delta Sync' : 'Smart Sync'} ✓ — Kept ${pulledTotal} newer cloud, Pushed ${pushedTotal} newer local (0 wiped)`, 'success');
     } catch (e) {
       showToast('Smart Sync error: ' + e.message, 'error');
     } finally {
@@ -1407,25 +1467,110 @@ function renderPendingDuesCardHTML() {
     </div>`;
 }
 
+function getReferralCount(student) {
+  if (!student) return 0;
+  const sId = student.id;
+  const sName = String(student.name || '').trim().toLowerCase();
+  return activeOnly(state.students).filter(x => {
+    if (x.id === sId) return false;
+    if (x.referredByStudentId && x.referredByStudentId === sId) return true;
+    return !x.referredByStudentId && x.referredBy && sName && String(x.referredBy).trim().toLowerCase() === sName;
+  }).length;
+}
+
+function getHeldDepositsSummary(branchFilterArr = null) {
+  const deps = branchFilterArr || byExactBranch(state.deposits);
+  const held = deps.filter(d => d.entryType === 'security_deposit' && d.refundable !== false && d.status !== 'Refunded');
+  const heldTotal = held.reduce((sum, d) => sum + Number(d.amount || 0), 0);
+  const lockerTotal = deps.filter(d => d.entryType === 'locker_fee').reduce((sum, d) => sum + Number(d.amount || 0), 0);
+  return { heldList: held, heldTotal, lockerTotal };
+}
+
+function getStudentLastSeenMs(s) {
+  const candidates = [];
+  if (s.lastCheckInAt) candidates.push(Number(s.lastCheckInAt));
+  if (s.lastActivityAt) candidates.push(Number(s.lastActivityAt));
+  activeOnly(state.attendanceLogs).filter(a => a.studentId === s.id).forEach(a => candidates.push(Number(a.timestamp || 0)));
+  activeOnly(state.testAttempts).filter(a => a.studentId === s.id).forEach(a => candidates.push(Number(a.submittedAt || 0)));
+  return candidates.length ? Math.max(...candidates) : 0;
+}
+
+function getAbsentStudentsList() {
+  const thresholdDays = Math.max(1, Number(state.settings.absenceAlertDays || 3));
+  const now = Date.now();
+  return byExactBranch(state.students).filter(s => {
+    if (s.isActiveAccount === false || s.isPaused) return false;
+    if (calcRemainingDays(s.membershipExpiry) < 0) return false;
+    if (Number(s.dueAmount || 0) > 0 && s.paymentStatus === 'Pending') return false; // active, paid, non-paused only
+    const lastSeen = getStudentLastSeenMs(s);
+    if (!lastSeen) return false; // only evaluate students with an established tracking baseline
+    const daysAway = Math.floor((now - lastSeen) / 86400000);
+    return daysAway >= thresholdDays;
+  }).map(s => ({
+    student: s,
+    daysAway: Math.floor((now - getStudentLastSeenMs(s)) / 86400000)
+  })).sort((a, b) => b.daysAway - a.daysAway);
+}
+
+function markStudentPresent(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const now = Date.now();
+  const log = {
+    id: uid('ATT'),
+    studentId: s.id,
+    studentName: s.name,
+    branchId: s.branchId,
+    date: todayIST(),
+    timestamp: now,
+    method: 'manual',
+    updatedAt: now,
+    isDeleted: false
+  };
+  state.attendanceLogs.unshift(log);
+  s.lastCheckInAt = now;
+  s.updatedAt = now;
+  saveLocalState();
+  CloudBridge.pushDoc('attendance_logs', log.id, log);
+  CloudBridge.pushStudent(s);
+  render();
+  if (document.getElementById('studentDetailsRoot')) openStudentDetailsModal(s.id);
+  showToast(`Marked ${s.name} present today ✓`);
+}
+
+function sendWhatsAppCheckIn(studentId, daysAway = 3) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const mobile = normalizeMobile(s.mobile);
+  if (mobile.length !== 10) return showToast('Invalid 10-digit mobile number.', 'error');
+  const msg =
+    `👋 Hello *${s.name}*,\n\n` +
+    `We noticed you haven't checked in at *${state.settings.libraryName}* (${branchName(s.branchId)}) for about *${daysAway} day(s)*.\n` +
+    `Everything okay? If you're travelling for a few days, let us know and we can *Pause your Membership* so your days stay safe! 📚`;
+  window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(msg)}`, '_blank');
+}
+
 function viewOverview() {
   const studs = byExactBranch(state.students);
   const seats = byExactBranch(state.seats);
   const rcps = byExactBranch(state.receipts);
   const exps = byExactBranch(state.expenses);
   const reqs = byExactBranch(state.deskRequests).filter(r => r.status === 'Pending');
+  const depSum = getHeldDepositsSummary();
 
   const today = todayIST();
   const activeCount = studs.filter(s => getMembershipInfo(s).code === 'active').length;
-  const expiringSoon5 = studs.filter(s => {
+  const vacantSoon7 = studs.filter(s => {
     if (s.isActiveAccount === false || s.isPaused) return false;
     const d = calcRemainingDays(s.membershipExpiry);
-    return d >= 0 && d <= 5;
-  });
+    return d >= 0 && d <= 7;
+  }).sort((a, b) => calcRemainingDays(a.membershipExpiry) - calcRemainingDays(b.membershipExpiry));
   const expiredList = studs.filter(s => {
     if (s.isActiveAccount === false || s.isPaused) return false;
     return calcRemainingDays(s.membershipExpiry) < 0;
   });
   const occupiedCount = seats.filter(s => s.status === 'occupied').length;
+  // Refundable Security Deposits are strictly excluded from Tuition Fee Revenue & Net Profit!
   const totalRevenue = rcps.reduce((a, b) => a + Number(b.amount || 0), 0);
   const todayRevenue = rcps.filter(r => r.date === today).reduce((a, b) => a + Number(b.amount || 0), 0);
   const totalExpense = exps.reduce((a, b) => a + Number(b.amount || 0), 0);
@@ -1433,14 +1578,50 @@ function viewOverview() {
   const totalDue = studs.reduce((a, s) => a + Number(s.dueAmount || 0), 0);
   const occPct = seats.length ? Math.round((occupiedCount / seats.length) * 100) : 0;
 
-  const urgent = [...expiredList, ...expiringSoon5].sort((a, b) => calcRemainingDays(a.membershipExpiry) - calcRemainingDays(b.membershipExpiry));
+  const urgent = [...expiredList, ...vacantSoon7].sort((a, b) => calcRemainingDays(a.membershipExpiry) - calcRemainingDays(b.membershipExpiry));
+  const absentList = getAbsentStudentsList();
+  const waitingCnt = byExactBranch(state.waitingList).filter(w => w.status === 'Waiting' || w.status === 'Contacted').length;
+
+  // Weekly Full JSON Backup Reminder (7+ days or never backed up)
+  const lastBkp = Number(state.settings.lastFullBackupAt || 0);
+  const daysSinceBackup = lastBkp ? Math.floor((Date.now() - lastBkp) / 86400000) : 999;
+  const showBackupReminder = !backupBannerDismissed && daysSinceBackup >= 7;
 
   return `
+    ${availableUpdate ? `
+      <div class="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 flex flex-wrap items-center justify-between gap-2 animate-in">
+        <div class="text-xs">
+          <p class="font-extrabold text-indigo-800 dark:text-indigo-200">New Update Available (v${esc(availableUpdate.versionName)})</p>
+          <p class="text-[11px] text-indigo-600 dark:text-indigo-300">${esc(availableUpdate.notes || '')}</p>
+        </div>
+        <div class="flex items-center gap-2">
+          ${availableUpdate.isWeb
+            ? `<button onclick="window.location.reload()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">Refresh Web App</button>`
+            : `<a href="${esc(availableUpdate.url)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">Download APK</a>`}
+          <button onclick="availableUpdate=null;render()" class="text-xs text-slate-400 px-1">✕</button>
+        </div>
+      </div>` : ''}
+
+    ${showBackupReminder ? `
+      <div class="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 text-xs">
+          <i data-lucide="shield-alert" class="w-5 h-5 text-amber-600 shrink-0"></i>
+          <div>
+            <p class="font-extrabold text-amber-800 dark:text-amber-200">${lastBkp ? `Weekly Backup Due (${daysSinceBackup} days since last export)` : 'Create Your First Full JSON Backup'}</p>
+            <p class="text-[11px] text-amber-700 dark:text-amber-300">Save a safe offline copy of all students, fees, deposits, tests & settings.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button onclick="exportFullBackup()" class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold">Export Backup (JSON)</button>
+          <button onclick="backupBannerDismissed=true;render()" class="px-2 py-1 text-slate-400 text-xs">Dismiss</button>
+        </div>
+      </div>` : ''}
+
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
       ${kpiCard('Total Students', studs.length, `${activeCount} active • ${expiredList.length} expired`, 'users', 'indigo')}
-      ${kpiCard('Seat Occupancy', `${occupiedCount}/${seats.length}`, `${occPct}% filled right now`, 'armchair', 'emerald')}
-      ${kpiCard('Total Revenue', fmtINR(totalRevenue), `Today: ${fmtINR(todayRevenue)} • Due: ${fmtINR(totalDue)}`, 'indian-rupee', 'violet')}
-      ${kpiCard('Net Profit', fmtINR(netProfit), `Expenses: ${fmtINR(totalExpense)}`, 'trending-up', netProfit >= 0 ? 'emerald' : 'rose')}
+      ${kpiCard('Seat Occupancy', `${occupiedCount}/${seats.length}`, `${occPct}% filled • ${waitingCnt} waiting`, 'armchair', 'emerald')}
+      ${kpiCard('Fee Revenue', fmtINR(totalRevenue), `Today: ${fmtINR(todayRevenue)} • Due: ${fmtINR(totalDue)}`, 'indian-rupee', 'violet')}
+      ${kpiCard('Net Profit', fmtINR(netProfit), `Exp: ${fmtINR(totalExpense)} • Held Dep: ${fmtINR(depSum.heldTotal)}`, 'trending-up', netProfit >= 0 ? 'emerald' : 'rose')}
     </div>
 
     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
@@ -1452,7 +1633,7 @@ function viewOverview() {
       ${quickAction(`Issues (${reqs.length})`, 'inbox', "switchTab('requests')", 'rose')}
     </div>
 
-    <!-- EXPIRING SOON (NEXT 5 DAYS) ALERT CARD -->
+    <!-- VACANT SOON (NEXT 7 DAYS) & RECENTLY EXPIRED ALERT CARD -->
     <div class="bg-white dark:bg-slate-900 border-2 border-amber-200 dark:border-amber-800/70 rounded-2xl p-4 sm:p-5 shadow-sm">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div class="flex items-center gap-2.5">
@@ -1460,17 +1641,17 @@ function viewOverview() {
             <i data-lucide="alarm-clock" class="w-5 h-5"></i>
           </div>
           <div>
-            <h3 class="font-extrabold text-sm flex items-center gap-2">Expiring Soon (Next 5 Days) <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">${urgent.length}</span></h3>
-            <p class="text-xs text-slate-500">${expiringSoon5.length} expiring in next 5 days • ${expiredList.length} recently expired</p>
+            <h3 class="font-extrabold text-sm flex items-center gap-2">Vacant Soon (Next 7 Days) <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">${urgent.length}</span></h3>
+            <p class="text-xs text-slate-500">${vacantSoon7.length} expiring in next 7 days • ${expiredList.length} expired • ${waitingCnt} on Waiting List</p>
           </div>
         </div>
-        <button onclick="switchTab('students')" class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">Manage all →</button>
+        <button onclick="switchTab('fees')" class="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">Waiting List →</button>
       </div>
-      ${urgent.length === 0 ? `<p class="text-xs text-emerald-600 dark:text-emerald-400 font-semibold py-5 text-center bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl">All clear! No memberships expiring in the next 5 days.</p>` : `
+      ${urgent.length === 0 ? `<p class="text-xs text-emerald-600 dark:text-emerald-400 font-semibold py-5 text-center bg-emerald-50/60 dark:bg-emerald-950/20 rounded-xl">All clear! No seats opening up in the next 7 days.</p>` : `
         <div class="overflow-x-auto">
           <table class="w-full text-left text-xs">
             <thead class="text-[11px] uppercase text-slate-400 border-b border-slate-200 dark:border-slate-800">
-              <tr><th class="py-2 pr-3">Student</th><th class="py-2 pr-3">Branch / Seat</th><th class="py-2 pr-3">Expiry</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">1-Tap Actions</th></tr>
+              <tr><th class="py-2 pr-3">Student</th><th class="py-2 pr-3">Seat / Shift / Branch</th><th class="py-2 pr-3">Expiry</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">1-Tap Actions</th></tr>
             </thead>
             <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
               ${urgent.map(s => {
@@ -1482,8 +1663,8 @@ function viewOverview() {
                       <p class="text-[11px] text-slate-500 font-mono">${esc(normalizeMobile(s.mobile))}</p>
                     </td>
                     <td class="py-2.5 pr-3">
-                      <p class="font-semibold">${esc(branchName(s.branchId))}</p>
-                      <p class="text-[11px] text-slate-500 font-mono font-bold">Seat ${esc(s.seatNumber || '—')}</p>
+                      <p class="font-semibold">Seat ${esc(s.seatNumber || '—')} • ${esc(s.planType || 'Full Day')}</p>
+                      <p class="text-[11px] text-slate-500">${esc(branchName(s.branchId))}</p>
                     </td>
                     <td class="py-2.5 pr-3 whitespace-nowrap">${fmtDate(s.membershipExpiry)}</td>
                     <td class="py-2.5 pr-3 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full font-semibold ${info.badge}">${esc(info.label)}</span></td>
@@ -1501,6 +1682,39 @@ function viewOverview() {
       `}
     </div>
 
+    <!-- 3-5 DAY ABSENT STUDENTS ALERT CARD -->
+    <div class="bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800/70 rounded-2xl p-4 sm:p-5 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-sky-100 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+            <i data-lucide="user-x" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-extrabold text-sm flex items-center gap-2">Absent Students Alert (${Number(state.settings.absenceAlertDays||3)}+ Days) <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">${absentList.length}</span></h3>
+            <p class="text-xs text-slate-500">Active, paid, non-paused students with no check-in or app study activity</p>
+          </div>
+        </div>
+        <button onclick="switchTab('settings')" class="text-xs font-semibold text-indigo-600 hover:underline">Threshold: ${Number(state.settings.absenceAlertDays||3)}d →</button>
+      </div>
+      ${absentList.length === 0 ? `<p class="text-xs text-slate-500 py-3 text-center">No absence alerts triggered right now.</p>` : `
+        <div class="space-y-2">
+          ${absentList.slice(0, 8).map(({ student: s, daysAway }) => `
+            <div class="p-3 rounded-xl bg-sky-50/50 dark:bg-sky-950/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <p class="font-bold">${esc(s.name)} <span class="text-sky-700 dark:text-sky-300 font-extrabold">(${daysAway}d away)</span></p>
+                <p class="text-[11px] text-slate-500">${esc(branchName(s.branchId))} • Seat ${esc(s.seatNumber || '—')}</p>
+              </div>
+              <div class="flex flex-wrap gap-1.5">
+                <button onclick="markStudentPresent('${esc(s.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 font-bold">Mark Present</button>
+                <button onclick="sendWhatsAppCheckIn('${esc(s.id)}', ${daysAway})" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold">WhatsApp Check-In</button>
+                <button onclick="togglePauseMembership('${esc(s.id)}')" class="px-2.5 py-1.5 rounded-lg bg-sky-600 text-white font-bold">Pause Membership</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `}
+    </div>
+
     <!-- PENDING DUES ALERT CARD -->
     ${renderPendingDuesCardHTML()}
 
@@ -1509,7 +1723,7 @@ function viewOverview() {
         <div class="flex items-center justify-between mb-4">
           <div>
             <h3 class="font-bold text-sm">Revenue vs Expenses</h3>
-            <p class="text-xs text-slate-500">By branch breakdown</p>
+            <p class="text-xs text-slate-500">Tuition fee revenue vs expenses (deposits excluded)</p>
           </div>
           <span class="text-xs font-semibold px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800">Chart.js Live</span>
         </div>
@@ -1617,25 +1831,48 @@ function renderCharts() {
 // =============================================================================
 function viewStudents() {
   const q = studentSearch.trim().toLowerCase();
-  let list = byExactBranch(state.students).filter(s => {
+  const branchStuds = byExactBranch(state.students);
+  let list = branchStuds.filter(s => {
     const info = getMembershipInfo(s);
-    if (studentStatusFilter !== 'all' && info.code !== studentStatusFilter) return false;
+    if (studentStatusFilter === 'referred' && !s.referredBy && !s.referredByStudentId) return false;
+    else if (studentStatusFilter === 'device_req' && !s.deviceLockRequestedAt) return false;
+    else if (studentStatusFilter !== 'all' && studentStatusFilter !== 'referred' && studentStatusFilter !== 'device_req' && info.code !== studentStatusFilter) return false;
     if (!q) return true;
-    return [s.name, s.mobile, s.seatNumber, s.id, s.targetExam, s.accessCode].some(v => String(v || '').toLowerCase().includes(q));
+    return [s.name, s.mobile, s.seatNumber, s.id, s.targetExam, s.accessCode, s.address, s.referredBy].some(v => String(v || '').toLowerCase().includes(q));
   });
 
+  const topReferrers = branchStuds
+    .map(s => ({ s, count: getReferralCount(s) }))
+    .filter(x => x.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+  const devReqCount = branchStuds.filter(s => s.deviceLockRequestedAt).length;
+
   return `
+    ${topReferrers.length ? `
+      <div class="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl p-3.5 flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-extrabold text-emerald-700 dark:text-emerald-300 flex items-center gap-1"><i data-lucide="award" class="w-4 h-4"></i> Top Referrers:</span>
+        ${topReferrers.map(({ s, count }) => `
+          <button onclick="openStudentDetailsModal('${esc(s.id)}')" class="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 font-bold hover:opacity-80">
+            ${esc(s.name)} (${count})
+          </button>
+        `).join('')}
+      </div>` : ''}
+
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
       <div class="flex flex-col sm:flex-row gap-2 flex-1">
         <div class="relative flex-1 max-w-sm">
           <i data-lucide="search" class="w-4 h-4 absolute left-3 top-2.5 text-slate-400"></i>
-          <input value="${esc(studentSearch)}" oninput="studentSearch=this.value;renderStudentsTableOnly()" placeholder="Search name, mobile, seat, code..." class="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          <input value="${esc(studentSearch)}" oninput="studentSearch=this.value;renderStudentsTableOnly()" placeholder="Search name, mobile, seat, address, referrer..." class="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
         </div>
         <select onchange="studentStatusFilter=this.value;render()" class="text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2">
           <option value="all" ${studentStatusFilter==='all'?'selected':''}>All Statuses</option>
           <option value="active" ${studentStatusFilter==='active'?'selected':''}>Active</option>
           <option value="expiring" ${studentStatusFilter==='expiring'?'selected':''}>Expiring (≤7d)</option>
           <option value="expired" ${studentStatusFilter==='expired'?'selected':''}>Expired</option>
+          <option value="paused" ${studentStatusFilter==='paused'?'selected':''}>Paused</option>
+          <option value="referred" ${studentStatusFilter==='referred'?'selected':''}>Referral Admissions</option>
+          <option value="device_req" ${studentStatusFilter==='device_req'?'selected':''}>Device Lock Requests (${devReqCount})</option>
           <option value="disabled" ${studentStatusFilter==='disabled'?'selected':''}>Disabled</option>
         </select>
       </div>
@@ -1745,19 +1982,231 @@ function sendWhatsAppDueReminder(studentId) {
   window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(msg)}`, '_blank');
 }
 
+function resetStudentDeviceLock(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  if (!confirm(`Clear bound device lock for ${s.name}? They will be able to sign in on a new phone immediately.`)) return;
+  s.activeDeviceId = '';
+  s.activeDeviceLabel = '';
+  s.activeDeviceAt = null;
+  s.deviceLockRequestedAt = null;
+  s.deviceLockRequestedLabel = '';
+  s.updatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushStudent(s);
+  render();
+  openStudentDetailsModal(s.id);
+  showToast(`Device lock cleared for ${s.name} ✓`);
+}
+
+function generateQrSvgMarkup(payload, size = 128) {
+  if (typeof qrcode === 'undefined') {
+    return `<div class="w-24 h-24 rounded-lg bg-slate-100 flex items-center justify-center text-[9px] font-mono text-slate-500 p-1 text-center">${esc(payload)}</div>`;
+  }
+  const qr = qrcode(0, 'M');
+  qr.addData(payload);
+  qr.make();
+  return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true }).replace('<svg ', `<svg width="${size}" height="${size}" class="rounded-lg bg-white p-1" `);
+}
+
+function buildIdCardCanvas(s) {
+  const info = getMembershipInfo(s);
+  const w = 680, h = 420;
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+
+  // Background gradient
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, '#4F46E5');
+  grad.addColorStop(0.55, '#6D28D9');
+  grad.addColorStop(1, '#0F172A');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle decorative circles
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.beginPath(); ctx.arc(620, 40, 140, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(60, 400, 120, 0, Math.PI * 2); ctx.fill();
+
+  // Header
+  ctx.fillStyle = '#C7D2FE';
+  ctx.font = 'bold 16px Inter, Arial, sans-serif';
+  ctx.fillText(String(state.settings.libraryName || 'Super Study Library').toUpperCase(), 34, 48);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 18px Inter, Arial, sans-serif';
+  ctx.fillText(branchName(s.branchId), 34, 74);
+
+  // Status Pill
+  const statusText = (s.isPaused ? 'PAUSED' : Number(s.dueAmount||0)>0 ? `DUE ${fmtINR(s.dueAmount)}` : info.code === 'expired' ? 'EXPIRED' : 'ACTIVE').toUpperCase();
+  ctx.fillStyle = s.isPaused ? '#38BDF8' : (Number(s.dueAmount||0)>0 || info.code==='expired') ? '#F43F5E' : '#10B981';
+  ctx.fillRect(w - 190, 28, 156, 36);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 15px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(statusText, w - 112, 52);
+  ctx.textAlign = 'left';
+
+  // Avatar Circle (Initials)
+  const initials = (s.name || 'S').split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase();
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  ctx.beginPath(); ctx.arc(76, 150, 42, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 30px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(initials, 76, 160);
+  ctx.textAlign = 'left';
+
+  // Student Details
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 30px Inter, Arial, sans-serif';
+  ctx.fillText(String(s.name || ''), 136, 146);
+  ctx.fillStyle = '#E0E7FF';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText(`ID: ${s.id || ''}`, 136, 174);
+
+  // Metadata grid
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillRect(34, 218, 420, 96);
+  const drawMeta = (label, val, x, y) => {
+    ctx.fillStyle = '#C7D2FE'; ctx.font = 'bold 12px Inter, Arial, sans-serif'; ctx.fillText(label, x, y);
+    ctx.fillStyle = '#FFFFFF'; ctx.font = 'bold 20px Inter, Arial, sans-serif'; ctx.fillText(val, x, y + 26);
+  };
+  drawMeta('SEAT NO.', String(s.seatNumber || '—'), 52, 248);
+  drawMeta('SHIFT', String(s.planType || 'Full Day'), 180, 248);
+  drawMeta('VALID TILL', fmtDate(s.membershipExpiry), 305, 248);
+
+  // Footer note
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '13px Inter, Arial, sans-serif';
+  ctx.fillText('Show this Digital ID Card QR at the library desk for verification.', 34, 355);
+  ctx.fillText(`Verified Member • ${state.settings.libraryName}`, 34, 378);
+
+  // White QR container & QR draw
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(w - 200, 200, 166, 166);
+  const payload = JSON.stringify({ app: 'SSL', id: s.id, branch: s.branchId, seat: s.seatNumber || '', exp: s.membershipExpiry || '' });
+  if (typeof qrcode !== 'undefined') {
+    const qr = qrcode(0, 'M');
+    qr.addData(payload);
+    qr.make();
+    const count = qr.getModuleCount();
+    const cell = Math.floor(146 / count);
+    const ox = w - 200 + Math.floor((166 - cell * count) / 2);
+    const oy = 200 + Math.floor((166 - cell * count) / 2);
+    ctx.fillStyle = '#0F172A';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c)) ctx.fillRect(ox + c * cell, oy + r * cell, cell, cell);
+      }
+    }
+  }
+  return cv;
+}
+
+function downloadIdCardPng(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const cv = buildIdCardCanvas(s);
+  const url = cv.toDataURL('image/png');
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `SSL-ID-${(s.name || s.id).replace(/[^a-zA-Z0-9_-]+/g, '_')}.png`;
+  a.click();
+  showToast('Digital ID Card PNG downloaded ✓');
+}
+
+async function shareIdCardWhatsApp(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const mobile = normalizeMobile(s.mobile);
+  const caption =
+    `🪪 *Digital Library ID Card*\n` +
+    `*${state.settings.libraryName}*\n` +
+    `👤 Name: *${s.name}*\n` +
+    `🆔 ID: *${s.id}*\n` +
+    `📍 Branch: *${branchName(s.branchId)}*\n` +
+    `🪑 Seat: *${s.seatNumber || '—'}* (${s.planType || 'Full Day'})\n` +
+    `📆 Valid Till: *${fmtDate(s.membershipExpiry)}*`;
+
+  try {
+    const cv = buildIdCardCanvas(s);
+    const blob = await new Promise(res => cv.toBlob(res, 'image/png'));
+    const file = blob ? new File([blob], `SSL-ID-${s.id}.png`, { type: 'image/png' }) : null;
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ title: `ID Card — ${s.name}`, text: caption, files: [file] });
+      return;
+    }
+  } catch (e) {}
+  // Clean fallback: download PNG + open WhatsApp pre-filled chat
+  downloadIdCardPng(studentId);
+  if (mobile.length === 10) {
+    window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(caption)}`, '_blank');
+  }
+}
+
+function openDigitalIdCardModal(studentId) {
+  const s = state.students.find(x => x.id === studentId && !x.isDeleted);
+  if (!s) return;
+  const info = getMembershipInfo(s);
+  const payload = JSON.stringify({ app: 'SSL', id: s.id, branch: s.branchId, seat: s.seatNumber || '', exp: s.membershipExpiry || '' });
+  const qrSvg = generateQrSvgMarkup(payload, 120);
+  const initials = (s.name || 'S').split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase();
+
+  openModal(`Digital ID Card — ${s.name}`, `
+    <div class="space-y-4 text-xs">
+      <div class="rounded-3xl bg-gradient-to-br from-indigo-600 via-violet-600 to-slate-900 text-white p-5 shadow-xl space-y-4">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <p class="text-[10px] uppercase tracking-widest text-indigo-200 font-bold">${esc(state.settings.libraryName)}</p>
+            <p class="text-xs font-semibold text-indigo-100">${esc(branchName(s.branchId))}</p>
+          </div>
+          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white/20">${esc(s.isPaused ? 'Paused' : Number(s.dueAmount||0)>0 ? `Due ${fmtINR(s.dueAmount)}` : info.label)}</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <div class="w-14 h-14 rounded-2xl bg-white/20 flex items-center justify-center text-xl font-extrabold shrink-0">${esc(initials)}</div>
+          <div class="min-w-0">
+            <h3 class="text-lg font-extrabold truncate">${esc(s.name)}</h3>
+            <p class="font-mono text-indigo-100 text-xs">${esc(s.id)}</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-2 pt-3 border-t border-white/15">
+          <div><p class="text-[9px] uppercase text-indigo-200">Seat</p><p class="font-mono font-extrabold">${esc(s.seatNumber || '—')}</p></div>
+          <div><p class="text-[9px] uppercase text-indigo-200">Shift</p><p class="font-bold">${esc(s.planType || 'Full Day')}</p></div>
+          <div><p class="text-[9px] uppercase text-indigo-200">Valid Till</p><p class="font-bold">${fmtDate(s.membershipExpiry)}</p></div>
+        </div>
+        <div class="bg-white rounded-2xl p-3 flex items-center justify-between gap-2 text-slate-800">
+          <div class="text-[10px]">
+            <p class="font-extrabold uppercase text-indigo-700">Verification QR</p>
+            <p class="text-slate-500">Non-sensitive member verification payload</p>
+          </div>
+          <div class="w-24 h-24 shrink-0">${qrSvg}</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="downloadIdCardPng('${esc(s.id)}')" class="py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold inline-flex items-center justify-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Download ID Image</button>
+        <button onclick="shareIdCardWhatsApp('${esc(s.id)}')" class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center justify-center gap-1.5"><i data-lucide="message-circle" class="w-4 h-4"></i> Share on WhatsApp</button>
+      </div>
+    </div>
+  `);
+}
+
 function openStudentDetailsModal(studentId) {
   const s = state.students.find(x => x.id === studentId && !x.isDeleted);
   if (!s) return;
   const info = getMembershipInfo(s);
   const rcps = activeOnly(state.receipts).filter(r => r.studentId === s.id).sort((a, b) => (b.date||'').localeCompare(a.date||''));
+  const deps = activeOnly(state.deposits).filter(d => d.studentId === s.id);
   const branchAvailSeats = activeOnly(state.seats).filter(st => st.branchId === s.branchId && (st.status === 'available' || st.id === s.seatNumber));
+  const refCount = getReferralCount(s);
 
   openModal(`Student Details — ${s.name}`, `
-    <div class="space-y-4 text-xs">
+    <div id="studentDetailsRoot" class="space-y-4 text-xs">
       <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800 space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p class="text-base font-extrabold">${esc(s.name)}</p>
+            <p class="text-base font-extrabold flex items-center gap-2">${esc(s.name)} ${refCount > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">Referrals: ${refCount}</span>` : ''}</p>
             <p class="text-[11px] text-slate-500">${esc(s.id)} • +91 ${esc(normalizeMobile(s.mobile))} • PIN: <span class="font-mono font-bold text-indigo-600 dark:text-indigo-400">${esc(s.accessCode || '—')}</span></p>
           </div>
           <span class="px-2.5 py-1 rounded-full font-bold ${info.badge}">${esc(info.label)}</span>
@@ -1768,10 +2217,30 @@ function openStudentDetailsModal(studentId) {
           <p><b>Start → Expiry:</b> ${fmtDate(s.membershipStart)} → ${fmtDate(s.membershipExpiry)}</p>
           <p><b>Monthly Fee:</b> ${fmtINR(s.monthlyFee)} ${Number(s.dueAmount||0)>0 ? `• <span class="text-rose-600 font-bold">Due ${fmtINR(s.dueAmount)}</span>` : '• <span class="text-emerald-600 font-bold">Paid</span>'}</p>
           ${s.dueDate && Number(s.dueAmount||0)>0 ? `<p><b>Due / Promise Date:</b> ${fmtDate(s.dueDate)}</p>` : ''}
+          ${s.lockerNo ? `<p><b>Locker No:</b> ${esc(s.lockerNo)}</p>` : ''}
+          ${s.referredBy ? `<p><b>Referred By:</b> ${esc(s.referredBy)}</p>` : ''}
           ${s.isPaused ? `<p class="text-sky-600 font-bold"><b>Paused Since:</b> ${fmtDate(s.pausedAt)} (${diffDaysIST(s.pausedAt, todayIST())} day(s))</p>` : ''}
           <p class="sm:col-span-2"><b>Address:</b> ${esc(s.address || 'Not provided')}</p>
           ${s.targetExam ? `<p class="sm:col-span-2"><b>Target Exam:</b> ${esc(s.targetExam)}</p>` : ''}
         </div>
+      </div>
+
+      <!-- Digital ID Card & Check-In Actions -->
+      <div class="grid grid-cols-2 gap-2">
+        <button onclick="openDigitalIdCardModal('${esc(s.id)}')" class="py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold inline-flex items-center justify-center gap-1.5"><i data-lucide="qr-code" class="w-4 h-4"></i> Digital ID Card</button>
+        <button onclick="markStudentPresent('${esc(s.id)}')" class="py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold inline-flex items-center justify-center gap-1.5"><i data-lucide="check-circle" class="w-4 h-4"></i> Mark Present</button>
+      </div>
+
+      <!-- Single-Device Login Lock Status & Reset -->
+      <div class="p-3.5 rounded-xl border ${s.deviceLockRequestedAt ? 'border-rose-300 bg-rose-50/60 dark:bg-rose-950/30' : 'border-slate-200 dark:border-slate-700'} flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+          <p class="font-bold flex items-center gap-1.5">
+            <i data-lucide="smartphone" class="w-4 h-4 text-indigo-500"></i> Device Lock
+            ${s.deviceLockRequestedAt ? '<span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-rose-600 text-white">Reset Requested</span>' : ''}
+          </p>
+          <p class="text-[11px] text-slate-500">${s.activeDeviceId ? `Bound to: <b>${esc(s.activeDeviceLabel || 'Mobile Device')}</b>` : 'Not bound yet (next login binds automatically)'}${s.deviceLockRequestedLabel ? ` • Waiting: ${esc(s.deviceLockRequestedLabel)}` : ''}</p>
+        </div>
+        <button onclick="resetStudentDeviceLock('${esc(s.id)}')" ${s.activeDeviceId || s.deviceLockRequestedAt ? '' : 'disabled style="opacity:.5"'} class="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 text-white font-bold">Reset Device Lock</button>
       </div>
 
       <!-- Change Seat / Shift -->
@@ -1806,6 +2275,17 @@ function openStudentDetailsModal(studentId) {
         <button onclick="openPaymentModal('${esc(s.id)}')" class="flex-1 py-2 rounded-lg bg-emerald-600 text-white font-bold">Renew / Fee</button>
         <button onclick="openStudentModal('${esc(s.id)}')" class="px-4 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold">Edit</button>
       </div>
+
+      ${deps.length ? `
+        <div class="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-700">
+          <p class="font-bold">Deposits / Locker Fees (${deps.length})</p>
+          ${deps.map(d => `
+            <div class="flex items-center justify-between p-2 rounded-lg bg-amber-50/60 dark:bg-amber-950/20">
+              <span>${d.entryType==='security_deposit'?'Security Deposit':'Locker Fee'} • ${esc(d.status)} ${d.lockerNo?`(#${esc(d.lockerNo)})`:''}</span>
+              <span class="font-bold">${fmtINR(d.amount)} ${d.entryType==='security_deposit'&&d.status!=='Refunded'?`<button onclick="markDepositRefunded('${esc(d.id)}')" class="ml-2 underline text-rose-600">Refund</button>`:''}</span>
+            </div>
+          `).join('')}
+        </div>` : ''}
 
       ${rcps.length ? `
         <div class="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-700">
@@ -2061,38 +2541,110 @@ function setLedgerMonthFilter(val) {
   render();
 }
 
+function isCashMode(mode) {
+  return String(mode || 'Cash').trim().toLowerCase() === 'cash';
+}
+
 function viewFees() {
   const monthFilter = ledgerMonthFilter || todayIST().slice(0, 7);
+  const closeDate = dailyClosingDate || todayIST();
   const inMonth = (item) => monthFilter === 'ALL' || (item.date || '').slice(0, 7) === monthFilter;
   const rcps = byExactBranch(state.receipts).filter(inMonth);
   const exps = byExactBranch(state.expenses).filter(inMonth);
   const enqs = byExactBranch(state.enquiries);
+  const waiting = byExactBranch(state.waitingList);
+  const allBranchDeps = byExactBranch(state.deposits);
+  const depSum = getHeldDepositsSummary(allBranchDeps);
+
+  // Tuition Fee Collection & Net Profit strictly EXCLUDE refundable security deposits
   const rev = rcps.reduce((a, b) => a + Number(b.amount || 0), 0);
   const exp = exps.reduce((a, b) => a + Number(b.amount || 0), 0);
   const totalDue = byExactBranch(state.students).reduce((a, s) => a + Number(s.dueAmount || 0), 0);
   const monthOpts = getLedgerMonthOptions();
   const periodLabel = monthFilter === 'ALL' ? 'All Time' : formatMonthLabel(monthFilter);
 
+  // Cash vs UPI/Online Split (Month-wise)
+  const mCashFees = rcps.filter(r => isCashMode(r.mode)).reduce((a, b) => a + Number(b.amount || 0), 0);
+  const mOnlineFees = rev - mCashFees;
+  const mCashExp = exps.filter(x => isCashMode(x.paymentMode || 'Cash')).reduce((a, b) => a + Number(b.amount || 0), 0);
+  const mOnlineExp = exp - mCashExp;
+
+  // Daily Closing Calculations (exact selected date)
+  const dayRcps = byExactBranch(state.receipts).filter(r => r.date === closeDate);
+  const dayExps = byExactBranch(state.expenses).filter(x => x.date === closeDate);
+  const dayDepsIn = allBranchDeps.filter(d => d.entryType !== 'deposit_refund' && d.paidDate === closeDate);
+  const dayDepsOut = allBranchDeps.filter(d => d.status === 'Refunded' && d.refundDate === closeDate);
+
+  const dayCashFees = dayRcps.filter(r => isCashMode(r.mode)).reduce((a, b) => a + Number(b.amount || 0), 0);
+  const dayOnlineFees = dayRcps.reduce((a, b) => a + Number(b.amount || 0), 0) - dayCashFees;
+  const dayCashExp = dayExps.filter(x => isCashMode(x.paymentMode || 'Cash')).reduce((a, b) => a + Number(b.amount || 0), 0);
+  const dayOnlineExp = dayExps.reduce((a, b) => a + Number(b.amount || 0), 0) - dayCashExp;
+  const dayDepInTotal = dayDepsIn.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const dayDepInCash = dayDepsIn.filter(d => isCashMode(d.paymentMode)).reduce((a, b) => a + Number(b.amount || 0), 0);
+  const dayDepOutTotal = dayDepsOut.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const dayDepOutCash = dayDepsOut.filter(d => isCashMode(d.refundMode || d.paymentMode)).reduce((a, b) => a + Number(b.amount || 0), 0);
+  const expectedCashInHand = dayCashFees + dayDepInCash - dayCashExp - dayDepOutCash;
+
   return `
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h3 class="font-extrabold text-sm">Month-Wise Ledger</h3>
-        <p class="text-[11px] text-slate-500">Showing receipts, expenses & net balance for <b>${esc(periodLabel)}</b></p>
+        <h3 class="font-extrabold text-sm">Month-Wise Ledger & Daily Closing</h3>
+        <p class="text-[11px] text-slate-500">Showing tuition fees & expenses for <b>${esc(periodLabel)}</b> (refundable deposits kept separate)</p>
       </div>
-      <div class="flex items-center gap-2">
-        <label for="ledgerMonthSel" class="text-xs font-bold text-slate-500">Period:</label>
-        <select id="ledgerMonthSel" onchange="setLedgerMonthFilter(this.value)" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold">
-          <option value="ALL" ${monthFilter==='ALL'?'selected':''}>All Time</option>
-          ${monthOpts.map(m => `<option value="${esc(m)}" ${monthFilter===m?'selected':''}>${esc(formatMonthLabel(m))}</option>`).join('')}
-        </select>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="flex items-center gap-1.5">
+          <label for="ledgerMonthSel" class="text-xs font-bold text-slate-500">Month:</label>
+          <select id="ledgerMonthSel" onchange="setLedgerMonthFilter(this.value)" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold">
+            <option value="ALL" ${monthFilter==='ALL'?'selected':''}>All Time</option>
+            ${monthOpts.map(m => `<option value="${esc(m)}" ${monthFilter===m?'selected':''}>${esc(formatMonthLabel(m))}</option>`).join('')}
+          </select>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <label for="dailyCloseDate" class="text-xs font-bold text-slate-500">Closing Day:</label>
+          <input id="dailyCloseDate" type="date" value="${esc(closeDate)}" onchange="dailyClosingDate=this.value||todayIST();render()" class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold" />
+        </div>
       </div>
     </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-4 gap-4">
-      ${kpiCard(`Fee Collection (${periodLabel})`, fmtINR(rev), `${rcps.length} verified receipt${rcps.length===1?'':'s'}`, 'indian-rupee', 'emerald')}
+      ${kpiCard(`Fee Collection (${periodLabel})`, fmtINR(rev), `${rcps.length} receipt${rcps.length===1?'':'s'} (excl. deposits)`, 'indian-rupee', 'emerald')}
       ${kpiCard(`Expenses (${periodLabel})`, fmtINR(exp), 'Admin-only private ledger', 'wallet', 'rose')}
-      ${kpiCard(`Net Balance (${periodLabel})`, fmtINR(rev - exp), 'Collection minus expenses', 'trending-up', (rev - exp) >= 0 ? 'indigo' : 'rose')}
+      ${kpiCard(`Net Profit (${periodLabel})`, fmtINR(rev - exp), 'Fees minus expenses', 'trending-up', (rev - exp) >= 0 ? 'indigo' : 'rose')}
       ${kpiCard('Pending Dues', fmtINR(totalDue), `${byExactBranch(state.students).filter(s => Number(s.dueAmount||0)>0).length} student(s) with due`, 'clock', totalDue > 0 ? 'amber' : 'emerald')}
+    </div>
+
+    <!-- Cash vs UPI/Online Split + Daily Closing Summary -->
+    <div class="grid lg:grid-cols-2 gap-4">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
+        <div class="flex items-center justify-between">
+          <h3 class="font-extrabold text-sm">Cash vs UPI / Online Split</h3>
+          <span class="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">${esc(periodLabel)}</span>
+        </div>
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30"><p class="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-300">Cash Fees</p><p class="text-base font-extrabold mt-0.5">${fmtINR(mCashFees)}</p></div>
+          <div class="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30"><p class="text-[10px] uppercase font-bold text-sky-700 dark:text-sky-300">UPI / Online</p><p class="text-base font-extrabold mt-0.5">${fmtINR(mOnlineFees)}</p></div>
+          <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-800"><p class="text-[10px] uppercase font-bold text-slate-500">Total Fees</p><p class="text-base font-extrabold mt-0.5">${fmtINR(rev)}</p></div>
+        </div>
+        <div class="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100 dark:border-slate-800">
+          <span>Expenses — Cash: <b class="text-rose-600">${fmtINR(mCashExp)}</b></span>
+          <span>UPI/Online: <b class="text-rose-600">${fmtINR(mOnlineExp)}</b></span>
+        </div>
+      </div>
+
+      <div class="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 rounded-2xl p-4 space-y-3 text-xs">
+        <div class="flex items-center justify-between">
+          <h3 class="font-extrabold text-sm">Daily Closing — ${fmtDate(closeDate)}</h3>
+          <span class="px-2.5 py-1 rounded-xl bg-emerald-600 text-white font-extrabold">Cash-in-Hand: ${fmtINR(expectedCashInHand)}</span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800"><p class="text-slate-400">Cash Fees</p><p class="font-extrabold text-emerald-600">+${fmtINR(dayCashFees)}</p></div>
+          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800"><p class="text-slate-400">UPI / Online</p><p class="font-extrabold text-sky-600">+${fmtINR(dayOnlineFees)}</p></div>
+          <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800"><p class="text-slate-400">Cash / UPI Exp</p><p class="font-extrabold text-rose-600">-${fmtINR(dayCashExp)} / -${fmtINR(dayOnlineExp)}</p></div>
+          <div class="p-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/20"><p class="text-slate-500">Deposits Collected</p><p class="font-extrabold text-amber-700">+${fmtINR(dayDepInTotal)}</p></div>
+          <div class="p-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/20"><p class="text-slate-500">Deposits Refunded</p><p class="font-extrabold text-rose-600">-${fmtINR(dayDepOutTotal)}</p></div>
+          <div class="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/40"><p class="text-indigo-700 dark:text-indigo-300">Expected Drawer</p><p class="font-extrabold text-indigo-800 dark:text-indigo-200">${fmtINR(expectedCashInHand)}</p></div>
+        </div>
+      </div>
     </div>
 
     ${renderPendingDuesCardHTML()}
@@ -2178,6 +2730,68 @@ function viewFees() {
         `).join('') || `<p class="text-xs text-slate-500 col-span-2 py-6 text-center">No enquiries yet.</p>`}
       </div>
     </div>
+
+    <!-- Separate Refundable Security Deposits & Locker Fees Bucket -->
+    <div class="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 rounded-2xl p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h3 class="font-bold text-sm">Held Refundable Deposits & Locker Fees <span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 ml-1">SEPARATE BUCKET</span></h3>
+          <p class="text-[11px] text-slate-500">Refundable deposits are strictly <b>excluded</b> from Monthly Fee Collection & Net Profit • Held: <b class="text-amber-700 dark:text-amber-300">${fmtINR(depSum.heldTotal)}</b> • Locker Fees: <b>${fmtINR(depSum.lockerTotal)}</b></p>
+        </div>
+        <button onclick="openDepositModal()" class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">+ Add Deposit / Locker</button>
+      </div>
+      <div class="space-y-2 max-h-80 overflow-y-auto no-scrollbar">
+        ${allBranchDeps.map(d => {
+          const isRef = d.status === 'Refunded';
+          const isSec = d.entryType === 'security_deposit';
+          const typeLabel = isSec ? (d.refundable !== false ? 'Security Deposit (Refundable)' : 'Security Deposit (Non-Ref)') : d.entryType === 'deposit_refund' ? 'Deposit Refund' : 'Locker Fee';
+          return `
+            <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="min-w-0">
+                <p class="font-bold truncate">${esc(d.studentName || 'Student')} <span class="font-normal text-slate-400">• ${esc(typeLabel)}${d.lockerNo ? ` • Locker ${esc(d.lockerNo)}` : ''}</span></p>
+                <p class="text-[11px] text-slate-500">${esc(d.id)} • Paid ${fmtDate(d.paidDate)} • ${esc(d.paymentMode || 'Cash')} • ${esc(branchName(d.branchId))}${isRef && d.refundDate ? ` • <span class="text-emerald-600 font-bold">Refunded ${fmtDate(d.refundDate)}</span>` : ''}</p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="font-extrabold ${isRef ? 'line-through text-slate-400' : 'text-amber-700 dark:text-amber-300'} mr-1">${fmtINR(d.amount)}</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isRef ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">${esc(d.status || 'Held')}</span>
+                ${isSec && !isRef ? `<button onclick="markDepositRefunded('${esc(d.id)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold">Mark Refunded</button>` : ''}
+                <button onclick="deleteDeposit('${esc(d.id)}')" class="p-1 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40" title="Delete Entry"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+              </div>
+            </div>`;
+        }).join('') || `<p class="text-xs text-slate-500 py-6 text-center">No deposits or locker fees recorded yet.</p>`}
+      </div>
+    </div>
+
+    <!-- Waiting List for Full Shifts -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h3 class="font-bold text-sm">Waiting List (${waiting.filter(w => w.status === 'Waiting' || w.status === 'Contacted').length} Active)</h3>
+          <p class="text-[11px] text-slate-500">Queue students when shifts are full • 1-tap enroll when a seat opens</p>
+        </div>
+        <button onclick="openWaitingModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">+ Add to Waitlist</button>
+      </div>
+      <div class="grid md:grid-cols-2 gap-2.5">
+        ${waiting.map(w => `
+          <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <p class="font-bold">${esc(w.name)} <span class="ml-1 font-mono text-[10px] text-slate-400">${esc(w.mobile)}</span></p>
+              <p class="text-[11px] text-slate-500">${esc(branchName(w.branchId))} • ${esc(w.shift || 'Full Day')} • ${esc(w.seatType || 'Any Seat')} • ${fmtDate(w.createdDate || todayIST())}</p>
+              ${w.notes ? `<p class="text-[11px] text-slate-600 dark:text-slate-300 mt-1">${esc(w.notes)}</p>` : ''}
+              <div class="mt-2 flex items-center gap-1.5">
+                <select onchange="updateWaitingStatus('${esc(w.id)}', this.value)" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px] font-bold">
+                  ${['Waiting','Contacted','Enrolled','Cancelled'].map(st => `<option value="${st}" ${(w.status||'Waiting')===st?'selected':''}>${st}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="flex flex-col gap-1 shrink-0">
+              ${w.status !== 'Enrolled' ? `<button onclick="enrollFromWaiting('${esc(w.id)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold">Enroll to Seat</button>` : `<span class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-[10px] font-bold text-center">Enrolled ✓</span>`}
+              <button onclick="deleteWaiting('${esc(w.id)}')" class="px-2 py-1 rounded-lg hover:bg-rose-50 text-rose-500 text-[10px] font-bold">Delete</button>
+            </div>
+          </div>
+        `).join('') || `<p class="text-xs text-slate-500 col-span-2 py-6 text-center">Waiting list is empty.</p>`}
+      </div>
+    </div>
   `;
 }
 
@@ -2253,68 +2867,763 @@ function convertEnquiry(id) {
 }
 
 // =============================================================================
-// VIEW 5: MOCK TESTS (Manual + Bulk JSON) & LIVE RANK LEADERBOARD
+// DEPOSITS / LOCKER FEES & WAITING LIST CRUD
 // =============================================================================
+function openDepositModal(studentId = '') {
+  const stus = activeOnly(state.students);
+  const selStu = studentId ? stus.find(x => x.id === studentId) : null;
+  openModal('Add Security Deposit / Locker Fee', `
+    <form onsubmit="saveDepositForm(event)" class="space-y-3 text-xs">
+      <div>
+        <label class="font-semibold text-slate-500">Student</label>
+        <select id="dpStudent" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          ${stus.map(s => `<option value="${esc(s.id)}" ${selStu && selStu.id===s.id?'selected':''}>${esc(s.name)} (${esc(s.seatNumber||'No Seat')} • ${esc(branchName(s.branchId))})</option>`).join('')}
+        </select>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Entry Type</label>
+          <select id="dpType" onchange="document.getElementById('dpRefWrap').classList.toggle('hidden', this.value!=='security_deposit');document.getElementById('dpLockerWrap').classList.toggle('hidden', this.value!=='locker_fee')" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option value="security_deposit">Security Deposit</option>
+            <option value="locker_fee">Locker Fee</option>
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Amount (₹) *</label>
+          <input id="dpAmount" type="number" min="1" required placeholder="500" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Payment Mode</label>
+          <select id="dpMode" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <option>Cash</option><option>UPI</option><option>Online</option><option>Bank Transfer</option>
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Paid Date</label>
+          <input id="dpDate" type="date" value="${todayIST()}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+      <div id="dpLockerWrap" class="hidden">
+        <label class="font-semibold text-slate-500">Locker Number (Optional)</label>
+        <input id="dpLockerNo" placeholder="e.g. L-12" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      </div>
+      <div id="dpRefWrap" class="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+        <input id="dpRefundable" type="checkbox" checked />
+        <label for="dpRefundable" class="font-semibold text-amber-800 dark:text-amber-200">Refundable Deposit (excluded from Monthly Fee Collection & Net Profit)</label>
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold">Save Deposit / Locker Entry</button>
+    </form>
+  `);
+}
+
+function saveDepositForm(ev) {
+  ev.preventDefault();
+  const stuId = document.getElementById('dpStudent').value;
+  const s = state.students.find(x => x.id === stuId);
+  if (!s) return showToast('Select a valid student.', 'error');
+  const entryType = document.getElementById('dpType').value;
+  const amount = Math.max(0, Number(document.getElementById('dpAmount').value) || 0);
+  if (!amount) return showToast('Enter a valid amount.', 'warning');
+  const lockerNo = (document.getElementById('dpLockerNo')?.value || '').trim();
+  const now = Date.now();
+  const rec = {
+    id: uid('DEP'),
+    studentId: s.id,
+    studentName: s.name,
+    branchId: s.branchId,
+    entryType,
+    amount,
+    lockerNo,
+    refundable: entryType === 'security_deposit' ? !!document.getElementById('dpRefundable')?.checked : false,
+    status: entryType === 'security_deposit' ? 'Held' : 'Paid',
+    paidDate: document.getElementById('dpDate').value || todayIST(),
+    paymentMode: document.getElementById('dpMode').value || 'Cash',
+    refundDate: '',
+    refundMode: '',
+    updatedAt: now,
+    isDeleted: false
+  };
+  if (lockerNo) {
+    s.lockerNo = lockerNo;
+    s.updatedAt = now;
+    CloudBridge.pushStudent(s);
+  }
+  state.deposits.unshift(rec);
+  saveLocalState();
+  CloudBridge.pushDoc('admin_deposits', rec.id, rec);
+  closeModal(); render();
+  showToast(`${entryType === 'security_deposit' ? 'Security deposit' : 'Locker fee'} saved separately ✓`);
+}
+
+function markDepositRefunded(id) {
+  const d = state.deposits.find(x => x.id === id && !x.isDeleted);
+  if (!d) return;
+  if (d.status === 'Refunded') return showToast('Already refunded.');
+  if (!confirm(`Mark ${fmtINR(d.amount)} security deposit for ${d.studentName} as REFUNDED today?\n\nThis logs the refund in Daily Closing without distorting monthly tuition profit.`)) return;
+  const mode = prompt('Refund mode (Cash / UPI / Online):', d.paymentMode || 'Cash') || d.paymentMode || 'Cash';
+  const now = Date.now();
+  d.status = 'Refunded';
+  d.refundDate = todayIST();
+  d.refundMode = mode.trim();
+  d.updatedAt = now;
+  saveLocalState();
+  CloudBridge.pushDoc('admin_deposits', d.id, d);
+  render();
+  showToast(`Deposit ${d.id} marked refunded (${mode.trim()}) ✓`);
+}
+
+function deleteDeposit(id) {
+  const d = state.deposits.find(x => x.id === id && !x.isDeleted);
+  if (!d || !confirm(`Delete deposit/locker entry ${d.id} (${fmtINR(d.amount)})?`)) return;
+  const now = Date.now();
+  d.isDeleted = true; d.deletedAt = now; d.updatedAt = now;
+  saveLocalState();
+  CloudBridge.softDeleteDoc('admin_deposits', id, { id, updatedAt: now });
+  render();
+  showToast('Deposit entry removed.');
+}
+
+function openWaitingModal(waitId = null) {
+  const existing = waitId ? state.waitingList.find(x => x.id === waitId) : null;
+  const w = existing || { id: '', name: '', mobile: '', branchId: selectedBranchId !== 'ALL' ? selectedBranchId : state.branches[0].id, shift: 'Full Day', seatType: 'Any Seat', notes: '', status: 'Waiting' };
+  openModal(existing ? 'Edit Waitlist Entry' : 'Add to Waiting List', `
+    <form onsubmit="saveWaitingForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
+      <div class="grid sm:grid-cols-2 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Full Name *</label>
+          <input id="wlName" required value="${esc(w.name)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Mobile Number *</label>
+          <input id="wlMob" required value="${esc(w.mobile)}" placeholder="9876543210" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
+        </div>
+      </div>
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label class="font-semibold text-slate-500">Branch</label>
+          <select id="wlBranch" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}" ${w.branchId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Shift</label>
+          <select id="wlShift" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            ${['Full Day','Morning','Afternoon','Evening'].map(p => `<option ${w.shift===p?'selected':''}>${p}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Seat Type</label>
+          <select id="wlSeatType" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            ${['Any Seat','AC Cabin','Corner','Window','Locker Seat'].map(st => `<option ${w.seatType===st?'selected':''}>${st}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="font-semibold text-slate-500">Notes</label>
+        <textarea id="wlNotes" rows="2" placeholder="Preferred date, friend referral, etc." class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">${esc(w.notes||'')}</textarea>
+      </div>
+      <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">Save to Waiting List</button>
+    </form>
+  `);
+}
+
+function saveWaitingForm(ev, existingId) {
+  ev.preventDefault();
+  const now = Date.now();
+  const existing = existingId ? state.waitingList.find(x => x.id === existingId) : null;
+  const rec = {
+    ...(existing || { id: uid('WAIT'), createdDate: todayIST(), createdAt: now, status: 'Waiting' }),
+    name: document.getElementById('wlName').value.trim(),
+    mobile: normalizeMobile(document.getElementById('wlMob').value),
+    branchId: document.getElementById('wlBranch').value,
+    shift: document.getElementById('wlShift').value,
+    seatType: document.getElementById('wlSeatType').value,
+    notes: document.getElementById('wlNotes').value.trim(),
+    updatedAt: now,
+    isDeleted: false
+  };
+  if (existing) {
+    const idx = state.waitingList.findIndex(x => x.id === existingId);
+    if (idx >= 0) state.waitingList[idx] = rec;
+  } else {
+    state.waitingList.unshift(rec);
+  }
+  saveLocalState();
+  CloudBridge.pushDoc('admin_waiting_list', rec.id, rec);
+  closeModal(); render();
+  showToast(`${rec.name} saved to Waiting List ✓`);
+}
+
+function updateWaitingStatus(id, status) {
+  const w = state.waitingList.find(x => x.id === id && !x.isDeleted);
+  if (!w) return;
+  w.status = status;
+  w.updatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushDoc('admin_waiting_list', w.id, w);
+  render();
+  showToast(`Waitlist status updated to ${status}.`);
+}
+
+function enrollFromWaiting(id) {
+  const w = state.waitingList.find(x => x.id === id && !x.isDeleted);
+  if (!w) return;
+  openStudentModal(null, { name: w.name, mobile: w.mobile, branchId: w.branchId, planType: w.shift, waitingId: w.id });
+}
+
+function deleteWaiting(id) {
+  const w = state.waitingList.find(x => x.id === id && !x.isDeleted);
+  if (!w || !confirm(`Remove ${w.name} from Waiting List?`)) return;
+  const now = Date.now();
+  w.isDeleted = true; w.deletedAt = now; w.updatedAt = now;
+  saveLocalState();
+  CloudBridge.softDeleteDoc('admin_waiting_list', id, { id, updatedAt: now });
+  render();
+  showToast('Waitlist entry removed.');
+}
+
+// =============================================================================
+// SUBJECT -> TOPIC HIERARCHY & DAILY 5-Q MICRO-QUIZ HELPERS
+// =============================================================================
+const UNCATEG_SUBJECT_ID = 'UNCATEGORIZED';
+const UNCATEG_TOPIC_ID = 'UNCATEGORIZED_TOPIC';
+let adminCollapsedSubjects = new Set();
+let adminCollapsedTopics = new Set();
+
+function getSubjectsForModule(mod = 'both') {
+  return activeOnly(state.subjects || [])
+    .filter(s => !s.module || s.module === 'both' || s.module === mod)
+    .sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)) || (a.name || '').localeCompare(b.name || ''));
+}
+
+function getTopicsForSubject(subjectId, mod = 'both') {
+  return activeOnly(state.topics || [])
+    .filter(t => t.subjectId === subjectId && (!t.module || t.module === 'both' || t.module === mod))
+    .sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)) || (a.name || '').localeCompare(b.name || ''));
+}
+
+function getSubjectName(subjectId, fallback = '') {
+  if (!subjectId || subjectId === UNCATEG_SUBJECT_ID) return fallback || 'General / Uncategorized';
+  const s = (state.subjects || []).find(x => x.id === subjectId && !x.isDeleted);
+  return s ? s.name : (fallback || 'General / Uncategorized');
+}
+
+function getTopicName(topicId, fallback = '') {
+  if (!topicId || topicId === UNCATEG_TOPIC_ID) return fallback || 'Uncategorized';
+  const t = (state.topics || []).find(x => x.id === topicId && !x.isDeleted);
+  return t ? t.name : (fallback || 'Uncategorized');
+}
+
+function buildAdminHierarchy(items, mod = 'both') {
+  const sMap = new Map();
+  const getOrMakeSub = (sid, sname, order = 999) => {
+    if (!sMap.has(sid)) sMap.set(sid, { id: sid, name: sname, sortOrder: order, topics: new Map(), count: 0 });
+    return sMap.get(sid);
+  };
+  const getOrMakeTop = (sub, tid, tname, order = 999) => {
+    if (!sub.topics.has(tid)) sub.topics.set(tid, { id: tid, name: tname, sortOrder: order, items: [] });
+    return sub.topics.get(tid);
+  };
+
+  items.forEach(item => {
+    const sObj = item.subjectId ? (state.subjects || []).find(x => x.id === item.subjectId && !x.isDeleted) : null;
+    const tObj = item.topicId ? (state.topics || []).find(x => x.id === item.topicId && !x.isDeleted) : null;
+    const sid = sObj ? sObj.id : UNCATEG_SUBJECT_ID;
+    const sname = sObj ? sObj.name : (item.subject ? item.subject : 'General / Uncategorized');
+    const tid = tObj ? tObj.id : UNCATEG_TOPIC_ID;
+    const tname = tObj ? tObj.name : 'General / Uncategorized';
+    const sub = getOrMakeSub(sid, sname, sObj ? Number(sObj.sortOrder ?? 99) : 9999);
+    const top = getOrMakeTop(sub, tid, tname, tObj ? Number(tObj.sortOrder ?? 99) : 9999);
+    top.items.push(item);
+    sub.count++;
+  });
+
+  return [...sMap.values()]
+    .sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name))
+    .map(sub => ({
+      ...sub,
+      topics: [...sub.topics.values()].sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name))
+    }));
+}
+
+function toggleAdminSubCollapse(sid) {
+  if (adminCollapsedSubjects.has(sid)) adminCollapsedSubjects.delete(sid);
+  else adminCollapsedSubjects.add(sid);
+  render();
+}
+function toggleAdminTopCollapse(tid) {
+  if (adminCollapsedTopics.has(tid)) adminCollapsedTopics.delete(tid);
+  else adminCollapsedTopics.add(tid);
+  render();
+}
+
+function openSubjectsTopicsModal(focusMod = 'both') {
+  const subs = activeOnly(state.subjects || []).sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)) || a.name.localeCompare(b.name));
+  const tops = activeOnly(state.topics || []).sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)) || a.name.localeCompare(b.name));
+  openModal('Manage Subjects & Topics', `
+    <div class="space-y-4 text-xs">
+      <!-- Add Subject -->
+      <div class="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 space-y-2">
+        <p class="font-bold text-indigo-800 dark:text-indigo-200">+ Add New Subject</p>
+        <div class="grid sm:grid-cols-3 gap-2">
+          <input id="stSubName" placeholder="Subject name (e.g. Polity)" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          <select id="stSubMod" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="both" ${focusMod==='both'?'selected':''}>Both (Mocks & PDFs)</option>
+            <option value="mock" ${focusMod==='mock'?'selected':''}>Mock Tests Only</option>
+            <option value="pdf" ${focusMod==='pdf'?'selected':''}>PDFs Only</option>
+          </select>
+          <select id="stSubBranch" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="ALL">All Branches</option>
+            ${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}
+          </select>
+        </div>
+        <button onclick="addSubjectFromModal('${focusMod}')" class="px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white font-bold">Add Subject</button>
+      </div>
+
+      <!-- Add Topic -->
+      <div class="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+        <p class="font-bold text-emerald-800 dark:text-emerald-200">+ Add New Topic under Subject</p>
+        <div class="grid sm:grid-cols-3 gap-2">
+          <select id="stTopSub" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="">Select Subject...</option>
+            ${subs.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}
+          </select>
+          <input id="stTopName" placeholder="Topic name (e.g. Fundamental Rights)" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+          <select id="stTopMod" class="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="both">Both (Mocks & PDFs)</option>
+            <option value="mock">Mock Tests Only</option>
+            <option value="pdf">PDFs Only</option>
+          </select>
+        </div>
+        <button onclick="addTopicFromModal('${focusMod}')" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold">Add Topic</button>
+      </div>
+
+      <!-- Existing Tree -->
+      <div class="space-y-2 max-h-80 overflow-y-auto">
+        ${subs.map((s, si) => {
+          const sTopics = tops.filter(t => t.subjectId === s.id);
+          return `
+            <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="font-extrabold text-sm">${esc(s.name)}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold uppercase">${esc(s.module||'both')}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">${esc(branchName(s.branchId||'ALL'))}</span>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button onclick="moveSubjectOrder('${esc(s.id)}', -1, '${focusMod}')" class="px-1.5 py-1 rounded bg-slate-100 dark:bg-slate-800 font-bold" ${si===0?'disabled style="opacity:.4"':''}>↑</button>
+                  <button onclick="moveSubjectOrder('${esc(s.id)}', 1, '${focusMod}')" class="px-1.5 py-1 rounded bg-slate-100 dark:bg-slate-800 font-bold" ${si===subs.length-1?'disabled style="opacity:.4"':''}>↓</button>
+                  <button onclick="renameSubjectPrompt('${esc(s.id)}', '${focusMod}')" class="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 font-semibold">Rename</button>
+                  <button onclick="deleteSubjectSafe('${esc(s.id)}', '${focusMod}')" class="px-2 py-1 rounded bg-rose-50 text-rose-600 font-semibold">Delete</button>
+                </div>
+              </div>
+              <div class="pl-3 space-y-1 border-l-2 border-indigo-200 dark:border-indigo-800">
+                ${sTopics.map((t, ti) => `
+                  <div class="flex items-center justify-between gap-2 py-1">
+                    <span>• <b>${esc(t.name)}</b> <span class="text-[10px] text-slate-400">(${esc(t.module||'both')})</span></span>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <button onclick="moveTopicOrder('${esc(t.id)}', -1, '${focusMod}')" class="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px]" ${ti===0?'disabled style="opacity:.4"':''}>↑</button>
+                      <button onclick="moveTopicOrder('${esc(t.id)}', 1, '${focusMod}')" class="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px]" ${ti===sTopics.length-1?'disabled style="opacity:.4"':''}>↓</button>
+                      <button onclick="renameTopicPrompt('${esc(t.id)}', '${focusMod}')" class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px]">Edit</button>
+                      <button onclick="deleteTopicSafe('${esc(t.id)}', '${focusMod}')" class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 text-[10px]">Del</button>
+                    </div>
+                  </div>
+                `).join('') || `<p class="text-[11px] text-slate-400 italic">No topics yet.</p>`}
+              </div>
+            </div>`;
+        }).join('') || `<p class="text-center text-slate-400 py-6">No custom subjects yet. Existing items show under "General / Uncategorized".</p>`}
+      </div>
+    </div>
+  `, 'max-w-2xl');
+}
+
+function addSubjectFromModal(focusMod = 'both') {
+  const name = (document.getElementById('stSubName')?.value || '').trim();
+  if (!name) return showToast('Enter subject name.', 'warning');
+  const now = Date.now();
+  const s = {
+    id: uid('SUB'), name,
+    module: document.getElementById('stSubMod')?.value || 'both',
+    branchId: document.getElementById('stSubBranch')?.value || 'ALL',
+    sortOrder: activeOnly(state.subjects || []).length + 1,
+    updatedAt: now, isDeleted: false
+  };
+  state.subjects.push(s);
+  saveLocalState();
+  CloudBridge.pushDoc('subjects', s.id, s);
+  openSubjectsTopicsModal(focusMod);
+  render();
+  showToast(`Subject "${name}" added ✓`);
+}
+
+function quickCreateSubjectForSelect(selectId, mod = 'both') {
+  const name = (prompt('New Subject Name:') || '').trim();
+  if (!name) return;
+  const now = Date.now();
+  const s = { id: uid('SUB'), name, module: mod, branchId: 'ALL', sortOrder: activeOnly(state.subjects || []).length + 1, updatedAt: now, isDeleted: false };
+  state.subjects.push(s);
+  saveLocalState();
+  CloudBridge.pushDoc('subjects', s.id, s);
+  const sel = document.getElementById(selectId);
+  if (sel) {
+    sel.insertAdjacentHTML('beforeend', `<option value="${esc(s.id)}">${esc(s.name)}</option>`);
+    sel.value = s.id;
+    sel.dispatchEvent(new Event('change'));
+  }
+  showToast(`Subject "${name}" created.`);
+}
+
+function quickCreateTopicForSelect(subSelectId, topSelectId, mod = 'both') {
+  const subSel = document.getElementById(subSelectId);
+  const subjectId = subSel ? subSel.value : '';
+  if (!subjectId) return showToast('Select a Subject first.', 'warning');
+  const name = (prompt('New Topic Name:') || '').trim();
+  if (!name) return;
+  const now = Date.now();
+  const t = { id: uid('TOP'), subjectId, name, module: mod, branchId: 'ALL', sortOrder: getTopicsForSubject(subjectId, 'both').length + 1, updatedAt: now, isDeleted: false };
+  state.topics.push(t);
+  saveLocalState();
+  CloudBridge.pushDoc('topics', t.id, t);
+  const topSel = document.getElementById(topSelectId);
+  if (topSel) {
+    topSel.insertAdjacentHTML('beforeend', `<option value="${esc(t.id)}">${esc(t.name)}</option>`);
+    topSel.value = t.id;
+  }
+  showToast(`Topic "${name}" created.`);
+}
+
+function refreshDependentTopicSelect(subSelectId, topSelectId, selectedTopicId = '', mod = 'both') {
+  const subId = document.getElementById(subSelectId)?.value || '';
+  const topSel = document.getElementById(topSelectId);
+  if (!topSel) return;
+  const list = subId ? getTopicsForSubject(subId, mod) : [];
+  topSel.innerHTML = `<option value="">General / Uncategorized</option>` + list.map(t => `<option value="${esc(t.id)}" ${t.id===selectedTopicId?'selected':''}>${esc(t.name)}</option>`).join('');
+}
+
+function addTopicFromModal(focusMod = 'both') {
+  const subjectId = document.getElementById('stTopSub')?.value || '';
+  const name = (document.getElementById('stTopName')?.value || '').trim();
+  if (!subjectId) return showToast('Select a parent subject.', 'warning');
+  if (!name) return showToast('Enter topic name.', 'warning');
+  const now = Date.now();
+  const t = {
+    id: uid('TOP'), subjectId, name,
+    module: document.getElementById('stTopMod')?.value || 'both',
+    branchId: 'ALL',
+    sortOrder: getTopicsForSubject(subjectId, 'both').length + 1,
+    updatedAt: now, isDeleted: false
+  };
+  state.topics.push(t);
+  saveLocalState();
+  CloudBridge.pushDoc('topics', t.id, t);
+  openSubjectsTopicsModal(focusMod);
+  render();
+  showToast(`Topic "${name}" added ✓`);
+}
+
+function renameSubjectPrompt(id, focusMod) {
+  const s = state.subjects.find(x => x.id === id && !x.isDeleted);
+  if (!s) return;
+  const next = (prompt('Rename Subject:', s.name) || '').trim();
+  if (!next) return;
+  s.name = next; s.updatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushDoc('subjects', s.id, s);
+  openSubjectsTopicsModal(focusMod); render();
+}
+
+function renameTopicPrompt(id, focusMod) {
+  const t = state.topics.find(x => x.id === id && !x.isDeleted);
+  if (!t) return;
+  const next = (prompt('Rename Topic:', t.name) || '').trim();
+  if (!next) return;
+  t.name = next; t.updatedAt = Date.now();
+  saveLocalState();
+  CloudBridge.pushDoc('topics', t.id, t);
+  openSubjectsTopicsModal(focusMod); render();
+}
+
+function moveSubjectOrder(id, dir, focusMod) {
+  const list = activeOnly(state.subjects || []).sort((a, b) => (Number(a.sortOrder ?? 99) - Number(b.sortOrder ?? 99)) || a.name.localeCompare(b.name));
+  const idx = list.findIndex(x => x.id === id);
+  const swapIdx = idx + dir;
+  if (idx < 0 || swapIdx < 0 || swapIdx >= list.length) return;
+  const now = Date.now();
+  list.forEach((s, i) => { s.sortOrder = i + 1; });
+  const tmp = list[idx].sortOrder;
+  list[idx].sortOrder = list[swapIdx].sortOrder;
+  list[swapIdx].sortOrder = tmp;
+  list[idx].updatedAt = now; list[swapIdx].updatedAt = now;
+  saveLocalState();
+  CloudBridge.pushDoc('subjects', list[idx].id, list[idx]);
+  CloudBridge.pushDoc('subjects', list[swapIdx].id, list[swapIdx]);
+  openSubjectsTopicsModal(focusMod); render();
+}
+
+function moveTopicOrder(id, dir, focusMod) {
+  const target = state.topics.find(x => x.id === id && !x.isDeleted);
+  if (!target) return;
+  const list = getTopicsForSubject(target.subjectId, 'both');
+  const idx = list.findIndex(x => x.id === id);
+  const swapIdx = idx + dir;
+  if (idx < 0 || swapIdx < 0 || swapIdx >= list.length) return;
+  const now = Date.now();
+  list.forEach((t, i) => { t.sortOrder = i + 1; });
+  const tmp = list[idx].sortOrder;
+  list[idx].sortOrder = list[swapIdx].sortOrder;
+  list[swapIdx].sortOrder = tmp;
+  list[idx].updatedAt = now; list[swapIdx].updatedAt = now;
+  saveLocalState();
+  CloudBridge.pushDoc('topics', list[idx].id, list[idx]);
+  CloudBridge.pushDoc('topics', list[swapIdx].id, list[swapIdx]);
+  openSubjectsTopicsModal(focusMod); render();
+}
+
+function deleteSubjectSafe(id, focusMod) {
+  const s = state.subjects.find(x => x.id === id && !x.isDeleted);
+  if (!s) return;
+  const linkedTests = activeOnly(state.tests).filter(x => x.subjectId === id);
+  const linkedMats = activeOnly(state.materials).filter(x => x.subjectId === id);
+  const linkedTopics = activeOnly(state.topics).filter(x => x.subjectId === id);
+  const msg = (linkedTests.length || linkedMats.length || linkedTopics.length)
+    ? `Delete subject "${s.name}"?\n\nIts ${linkedTests.length} mock test(s) and ${linkedMats.length} PDF(s)/material(s) will be safely moved to "General / Uncategorized" (never deleted).`
+    : `Delete subject "${s.name}"?`;
+  if (!confirm(msg)) return;
+  const now = Date.now();
+  s.isDeleted = true; s.deletedAt = now; s.updatedAt = now;
+  linkedTopics.forEach(t => { t.isDeleted = true; t.deletedAt = now; t.updatedAt = now; CloudBridge.softDeleteDoc('topics', t.id, { id: t.id, updatedAt: now }); });
+  linkedTests.forEach(x => { x.subjectId = ''; x.topicId = ''; x.updatedAt = now; CloudBridge.pushDoc('tests', x.id, x); });
+  linkedMats.forEach(x => { x.subjectId = ''; x.topicId = ''; x.updatedAt = now; CloudBridge.pushDoc('materials', x.id, x); });
+  saveLocalState();
+  CloudBridge.softDeleteDoc('subjects', id, { id, updatedAt: now });
+  openSubjectsTopicsModal(focusMod); render();
+  showToast('Subject soft-deleted & items moved to Uncategorized.');
+}
+
+function deleteTopicSafe(id, focusMod) {
+  const t = state.topics.find(x => x.id === id && !x.isDeleted);
+  if (!t) return;
+  const linkedTests = activeOnly(state.tests).filter(x => x.topicId === id);
+  const linkedMats = activeOnly(state.materials).filter(x => x.topicId === id);
+  const msg = (linkedTests.length || linkedMats.length)
+    ? `Delete topic "${t.name}"?\n\nIts ${linkedTests.length} mock test(s) and ${linkedMats.length} PDF(s) will be safely moved to "Uncategorized".`
+    : `Delete topic "${t.name}"?`;
+  if (!confirm(msg)) return;
+  const now = Date.now();
+  t.isDeleted = true; t.deletedAt = now; t.updatedAt = now;
+  linkedTests.forEach(x => { x.topicId = ''; x.updatedAt = now; CloudBridge.pushDoc('tests', x.id, x); });
+  linkedMats.forEach(x => { x.topicId = ''; x.updatedAt = now; CloudBridge.pushDoc('materials', x.id, x); });
+  saveLocalState();
+  CloudBridge.softDeleteDoc('topics', id, { id, updatedAt: now });
+  openSubjectsTopicsModal(focusMod); render();
+  showToast('Topic soft-deleted & items moved to Uncategorized.');
+}
+
+// Daily 5-Question Micro-Quiz Scheduler
+function openDailyQuizAdminModal() {
+  const list = activeOnly(state.dailyQuizzes || []).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  openModal('Daily 5-Q Micro-Quiz Scheduler', `
+    <div class="space-y-4 text-xs">
+      <form onsubmit="saveDailyQuizForm(event)" class="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 space-y-2.5">
+        <p class="font-bold text-indigo-800 dark:text-indigo-200">Schedule 5-Question Daily Quiz</p>
+        <div class="grid sm:grid-cols-3 gap-2">
+          <div><label class="text-[10px] font-bold text-slate-500">Date</label><input id="dqDate" type="date" required value="${todayIST()}" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+          <div><label class="text-[10px] font-bold text-slate-500">Branch</label><select id="dqBranch" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"><option value="ALL">All Branches</option>${activeOnly(state.branches).map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select></div>
+          <div><label class="text-[10px] font-bold text-slate-500">Title</label><input id="dqTitle" value="Daily 5-Q Rapid Quiz" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" /></div>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[10px] text-slate-500">Paste JSON array of 5 questions OR tap Auto-Pick from existing tests.</span>
+          <button type="button" onclick="autoPickDailyQuizJson()" class="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-bold shrink-0">Auto-Pick 5 Qs</button>
+        </div>
+        <textarea id="dqJson" rows="7" placeholder='[{"text":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"..."}]' class="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[10px]"></textarea>
+        <button type="submit" class="w-full py-2 rounded-xl bg-indigo-600 text-white font-bold">Publish Daily Quiz</button>
+      </form>
+      <div class="space-y-2 max-h-60 overflow-y-auto">
+        ${list.map(q => `
+          <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <div>
+              <p class="font-bold">${esc(q.title || 'Daily Quiz')} <span class="text-[10px] font-mono text-indigo-600 ml-1">${esc(q.date)}</span></p>
+              <p class="text-[11px] text-slate-500">${esc(branchName(q.branchId || 'ALL'))} • ${(q.questions || []).length} Qs</p>
+            </div>
+            <button onclick="deleteDailyQuiz('${esc(q.id)}')" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 font-bold text-[10px]">Delete</button>
+          </div>
+        `).join('') || `<p class="text-center text-slate-400 py-4">No scheduled quizzes yet. Students automatically get 5 random CA/GK questions from your published mock tests.</p>`}
+      </div>
+    </div>
+  `, 'max-w-2xl');
+}
+
+function autoPickDailyQuizJson() {
+  const pool = [];
+  activeOnly(state.tests).forEach(t => {
+    (t.questions || []).forEach(q => {
+      if (q && q.text && Array.isArray(q.options) && q.options.length >= 2) pool.push(q);
+    });
+  });
+  if (!pool.length) return showToast('Add at least 1 Mock Test with questions first.', 'warning');
+  const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 5);
+  document.getElementById('dqJson').value = JSON.stringify(shuffled, null, 2);
+  showToast(`Picked ${shuffled.length} questions! Click Publish Daily Quiz.`);
+}
+
+function saveDailyQuizForm(ev) {
+  ev.preventDefault();
+  try {
+    const qs = JSON.parse(document.getElementById('dqJson').value || '[]');
+    if (!Array.isArray(qs) || !qs.length) throw new Error('Provide at least 1 question in JSON array.');
+    const date = document.getElementById('dqDate').value || todayIST();
+    const branchId = document.getElementById('dqBranch').value || 'ALL';
+    const now = Date.now();
+    const qObj = {
+      id: `DQ-${date}-${branchId}`,
+      date, branchId,
+      title: (document.getElementById('dqTitle').value || '').trim() || 'Daily 5-Q Micro-Quiz',
+      questions: qs.slice(0, 10).map((q, i) => ({
+        id: q.id || `DQ${i+1}`,
+        text: String(q.text || ''),
+        options: Array.isArray(q.options) ? q.options : [],
+        correctIndex: Number(q.correctIndex || 0),
+        explanation: String(q.explanation || '')
+      })),
+      published: true, updatedAt: now, isDeleted: false
+    };
+    const idx = state.dailyQuizzes.findIndex(x => x.id === qObj.id);
+    if (idx >= 0) state.dailyQuizzes[idx] = qObj;
+    else state.dailyQuizzes.unshift(qObj);
+    saveLocalState();
+    CloudBridge.pushDoc('daily_quizzes', qObj.id, qObj);
+    openDailyQuizAdminModal();
+    showToast(`Daily Quiz scheduled for ${fmtDate(date)} ✓`);
+  } catch (e) { showToast('Invalid Quiz JSON: ' + e.message, 'error'); }
+}
+
+function deleteDailyQuiz(id) {
+  const q = state.dailyQuizzes.find(x => x.id === id && !x.isDeleted);
+  if (!q || !confirm(`Delete Daily Quiz ${q.date}?`)) return;
+  const now = Date.now();
+  q.isDeleted = true; q.deletedAt = now; q.updatedAt = now;
+  saveLocalState();
+  CloudBridge.softDeleteDoc('daily_quizzes', id, { id, updatedAt: now });
+  openDailyQuizAdminModal();
+}
+
+// =============================================================================
+// VIEW 5: MOCK TESTS (Subject->Topic Tree + Manual + Bulk JSON + Leaderboard)
+// =============================================================================
+function renderAdminTestCard(t) {
+  const cnt = activeOnly(state.testAttempts).filter(a => a.testId === t.id).length;
+  const sName = getSubjectName(t.subjectId, t.subject || '');
+  const tName = t.topicId ? getTopicName(t.topicId, '') : '';
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex flex-wrap gap-1.5 mb-1">
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${t.published !== false ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-200 text-slate-600'}">${t.published !== false ? 'LIVE' : 'DRAFT'}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(branchName(t.branchId))}</span>
+            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">${esc(t.mode === 'fixed' ? 'Fixed-Time' : 'Anytime')}</span>
+          </div>
+          <h4 class="font-bold text-sm leading-snug">${esc(t.title)}</h4>
+          <p class="text-[11px] text-slate-500 mt-0.5">${esc(sName)}${tName ? ' › ' + esc(tName) : ''} • ${(t.questions || []).length} Qs • ${t.durationMinutes} min • +${t.marksPerQuestion}/-${t.negativeMarking}</p>
+        </div>
+        <span class="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0">${cnt} tries</span>
+      </div>
+      <div class="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <button onclick="openTestModal('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold hover:bg-slate-200">Edit</button>
+        <button onclick="toggleTestPublish('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold">${t.published !== false ? 'Unpublish' : 'Publish'}</button>
+        <button onclick="exportTestJson('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold">Export JSON</button>
+        <button onclick="deleteTest('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold ml-auto">Delete</button>
+      </div>
+    </div>`;
+}
+
 function viewTests() {
-  const tests = byBranch(state.tests);
+  const q = (testSearchQuery || '').trim().toLowerCase();
+  const tests = byBranch(state.tests).filter(t => {
+    if (!q) return true;
+    const sName = getSubjectName(t.subjectId, t.subject || '');
+    const tName = t.topicId ? getTopicName(t.topicId, '') : '';
+    return `${t.title} ${sName} ${tName}`.toLowerCase().includes(q);
+  });
   const attempts = activeOnly(state.testAttempts).filter(a => {
     if (selectedBranchId !== 'ALL' && a.branchId !== selectedBranchId) return false;
     if (leaderboardTestFilter !== 'ALL' && a.testId !== leaderboardTestFilter) return false;
     return true;
   }).sort((a, b) => (b.totalMarks - a.totalMarks) || ((a.timeTakenSeconds || 99999) - (b.timeTakenSeconds || 99999)));
+  const tree = buildAdminHierarchy(tests, 'mock');
 
   return `
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h3 class="font-bold text-sm">Published & Draft Mock Tests (${tests.length})</h3>
-        <p class="text-xs text-slate-500">Supports Manual MCQ Editor & Bulk JSON Import (4 or 5 options)</p>
+        <h3 class="font-bold text-sm">Mock Tests (${tests.length}) — Subject › Topic Organized</h3>
+        <p class="text-xs text-slate-500">Manual MCQ Editor, Bulk JSON Import & Daily 5-Q Micro-Quiz Scheduler</p>
       </div>
-      <div class="flex gap-2">
+      <div class="flex flex-wrap gap-2">
+        <button onclick="openSubjectsTopicsModal('mock')" class="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs font-bold">Manage Subjects & Topics</button>
+        <button onclick="openDailyQuizAdminModal()" class="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-bold">Daily 5-Q Quiz</button>
         <button onclick="openBulkJsonModal()" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5">
-          <i data-lucide="file-json" class="w-4 h-4"></i> Bulk JSON Builder
+          <i data-lucide="file-json" class="w-4 h-4"></i> Bulk JSON
         </button>
         <button onclick="openTestModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
-          <i data-lucide="plus" class="w-4 h-4"></i> Create Mock Test
+          <i data-lucide="plus" class="w-4 h-4"></i> Create Test
         </button>
       </div>
     </div>
 
-    <div class="grid md:grid-cols-2 gap-4">
-      ${tests.map(t => {
-        const cnt = activeOnly(state.testAttempts).filter(a => a.testId === t.id).length;
-        return `
-          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
-                <div class="flex flex-wrap gap-1.5 mb-1">
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${t.published !== false ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-200 text-slate-600'}">${t.published !== false ? 'LIVE' : 'DRAFT'}</span>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(branchName(t.branchId))}</span>
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">${esc(t.mode === 'fixed' ? 'Fixed-Time' : 'Anytime')}</span>
-                </div>
-                <h4 class="font-bold text-sm leading-snug">${esc(t.title)}</h4>
-                <p class="text-[11px] text-slate-500 mt-0.5">${esc(t.subject || '')} • ${(t.questions || []).length} Qs • ${t.durationMinutes} min • +${t.marksPerQuestion}/-${t.negativeMarking}</p>
-              </div>
-              <span class="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0">${cnt} tries</span>
-            </div>
-            <div class="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button onclick="openTestModal('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold hover:bg-slate-200">Edit</button>
-              <button onclick="toggleTestPublish('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold">${t.published !== false ? 'Unpublish' : 'Publish'}</button>
-              <button onclick="exportTestJson('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold">Export JSON</button>
-              <button onclick="deleteTest('${esc(t.id)}')" class="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold ml-auto">Delete</button>
-            </div>
-          </div>`;
-      }).join('') || `<p class="text-xs text-slate-500 col-span-2 py-8 text-center">No mock tests yet.</p>`}
+    <div class="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 rounded-2xl">
+      <input value="${esc(testSearchQuery)}" oninput="testSearchQuery=this.value;render()" placeholder="Search mock tests, subjects, or topics..." class="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs" />
+      <div class="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+        <button onclick="testViewMode='tree';render()" class="px-3 py-1 rounded-lg text-xs font-bold ${testViewMode==='tree'?'bg-indigo-600 text-white':'text-slate-600 dark:text-slate-300'}">Tree View</button>
+        <button onclick="testViewMode='all';render()" class="px-3 py-1 rounded-lg text-xs font-bold ${testViewMode==='all'?'bg-indigo-600 text-white':'text-slate-600 dark:text-slate-300'}">All Tests</button>
+      </div>
     </div>
 
+    ${testViewMode === 'tree' && !q ? `
+      <div class="space-y-3">
+        ${tree.map(sub => {
+          const sClosed = adminCollapsedSubjects.has(sub.id);
+          return `
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+              <button onclick="toggleAdminSubCollapse('${esc(sub.id)}')" class="w-full px-4 py-3 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60 text-left">
+                <span class="font-extrabold text-sm">${sClosed ? '▸' : '▾'} ${esc(sub.name)}</span>
+                <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">${sub.count} test${sub.count===1?'':'s'} • ${sub.topics.length} topic${sub.topics.length===1?'':'s'}</span>
+              </button>
+              ${!sClosed ? `
+                <div class="p-3 space-y-3">
+                  ${sub.topics.map(top => {
+                    const tKey = `${sub.id}::${top.id}`;
+                    const tClosed = adminCollapsedTopics.has(tKey);
+                    return `
+                      <div class="border border-slate-100 dark:border-slate-800 rounded-xl p-2.5">
+                        <button onclick="toggleAdminTopCollapse('${esc(tKey)}')" class="w-full flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200 mb-2">
+                          <span>${tClosed ? '▸' : '▾'} ${esc(top.name)}</span>
+                          <span class="text-[10px] text-slate-400">${top.items.length} item${top.items.length===1?'':'s'}</span>
+                        </button>
+                        ${!tClosed ? `<div class="grid md:grid-cols-2 gap-3">${top.items.map(renderAdminTestCard).join('')}</div>` : ''}
+                      </div>`;
+                  }).join('')}
+                </div>` : ''}
+            </div>`;
+        }).join('') || `<p class="text-xs text-slate-500 py-8 text-center">No mock tests yet.</p>`}
+      </div>
+    ` : `
+      <div class="grid md:grid-cols-2 gap-4">
+        ${tests.map(renderAdminTestCard).join('') || `<p class="text-xs text-slate-500 col-span-2 py-8 text-center">No mock tests match your search.</p>`}
+      </div>
+    `}
+
+    <!-- Admin-Only Complete Leaderboard & Merit List -->
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
-          <h3 class="font-bold text-sm">Live Rank-Wise Leaderboard</h3>
-          <p class="text-[11px] text-slate-500">Auto-updates in real time when students submit from Student App</p>
+          <h3 class="font-bold text-sm">Live Rank-Wise Leaderboard <span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 ml-1">ADMIN ONLY</span></h3>
+          <p class="text-[11px] text-slate-500">Students see ONLY their own anonymized rank in the Student App</p>
         </div>
         <select onchange="leaderboardTestFilter=this.value;render()" class="text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5">
           <option value="ALL">All Tests</option>
-          ${state.tests.map(t => `<option value="${esc(t.id)}" ${leaderboardTestFilter===t.id?'selected':''}>${esc(t.title)}</option>`).join('')}
+          ${activeOnly(state.tests).map(t => `<option value="${esc(t.id)}" ${leaderboardTestFilter===t.id?'selected':''}>${esc(t.title)}</option>`).join('')}
         </select>
       </div>
       <div class="overflow-x-auto">
@@ -2373,47 +3682,106 @@ function deleteTest(id) {
 }
 
 // =============================================================================
-// VIEW 6: CURRENT AFFAIRS PDFs, STUDY NOTES & EXPLANATION VIDEOS
+// VIEW 6: CURRENT AFFAIRS PDFs, STUDY NOTES & EXPLANATION VIDEOS (Tree + PDF.js)
 // =============================================================================
+function renderAdminMaterialCard(m) {
+  const kBadge = m.kind === 'video' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+    : m.kind === 'note' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+    : 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300';
+  const sName = getSubjectName(m.subjectId, m.subject || '');
+  const tName = m.topicId ? getTopicName(m.topicId, '') : '';
+  return `
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3">
+      <div>
+        <div class="flex flex-wrap items-center gap-1.5 mb-2">
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${kBadge}">${esc(m.kind || 'pdf')}</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(branchName(m.branchId))}</span>
+          ${m.chunked ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Uploaded PDF</span>' : ''}
+          ${m.allowDownload === false ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700">View Only</span>' : ''}
+        </div>
+        <h4 class="font-bold text-sm leading-snug">${esc(m.title)}</h4>
+        <p class="text-[11px] text-slate-500 mt-1">${esc(sName)}${tName ? ' › ' + esc(tName) : ''} ${m.size ? '• ' + esc(m.size) : ''}</p>
+        <p class="text-xs text-slate-600 dark:text-slate-300 mt-2 line-clamp-2">${esc(m.description || '')}</p>
+      </div>
+      <div class="flex items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <button onclick="previewMaterial('${esc(m.id)}')" class="flex-1 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Preview</button>
+        <button onclick="openMaterialModal('${esc(m.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold">Edit</button>
+        <button onclick="deleteMaterial('${esc(m.id)}')" class="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+      </div>
+    </div>`;
+}
+
 function viewMaterials() {
-  const list = byBranch(state.materials).filter(m => materialKindFilter === 'all' || m.kind === materialKindFilter);
+  const q = (matSearchQuery || '').trim().toLowerCase();
+  const list = byBranch(state.materials).filter(m => {
+    if (materialKindFilter !== 'all' && m.kind !== materialKindFilter) return false;
+    if (!q) return true;
+    const sName = getSubjectName(m.subjectId, m.subject || '');
+    const tName = m.topicId ? getTopicName(m.topicId, '') : '';
+    return `${m.title} ${sName} ${tName} ${m.description || ''}`.toLowerCase().includes(q);
+  });
+  const tree = buildAdminHierarchy(list, 'pdf');
+
   return `
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 rounded-xl">
+      <div class="flex flex-wrap gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 rounded-xl">
         ${['all','pdf','note','video'].map(k => `
           <button onclick="materialKindFilter='${k}';render()" class="px-3 py-1.5 rounded-lg text-xs font-bold capitalize ${materialKindFilter===k?'bg-indigo-600 text-white':'text-slate-600 dark:text-slate-300'}">${k === 'all' ? 'All' : k + 's'}</button>
         `).join('')}
       </div>
-      <button onclick="openMaterialModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
-        <i data-lucide="upload" class="w-4 h-4"></i> Add PDF / Note / Video
-      </button>
+      <div class="flex flex-wrap gap-2">
+        <button onclick="openSubjectsTopicsModal('pdf')" class="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs font-bold">Manage Subjects & Topics</button>
+        <button onclick="openMaterialModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          <i data-lucide="upload" class="w-4 h-4"></i> Add PDF / Note / Video
+        </button>
+      </div>
     </div>
 
-    <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-      ${list.map(m => {
-        const kBadge = m.kind === 'video' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-          : m.kind === 'note' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-          : 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300';
-        return `
-          <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-3">
-            <div>
-              <div class="flex flex-wrap items-center gap-1.5 mb-2">
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${kBadge}">${esc(m.kind || 'pdf')}</span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">${esc(branchName(m.branchId))}</span>
-                ${m.chunked ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">Uploaded PDF</span>' : ''}
-              </div>
-              <h4 class="font-bold text-sm leading-snug">${esc(m.title)}</h4>
-              <p class="text-[11px] text-slate-500 mt-1">${esc(m.month || '')} ${esc(m.year || '')} ${m.subject ? '• ' + esc(m.subject) : ''} ${m.size ? '• ' + esc(m.size) : ''}</p>
-              <p class="text-xs text-slate-600 dark:text-slate-300 mt-2 line-clamp-3">${esc(m.description || '')}</p>
-            </div>
-            <div class="flex items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button onclick="previewMaterial('${esc(m.id)}')" class="flex-1 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Preview</button>
-              <button onclick="openMaterialModal('${esc(m.id)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold">Edit</button>
-              <button onclick="deleteMaterial('${esc(m.id)}')" class="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
-            </div>
-          </div>`;
-      }).join('') || `<p class="text-xs text-slate-500 col-span-full py-10 text-center">No materials in this category.</p>`}
+    <div class="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 rounded-2xl">
+      <input value="${esc(matSearchQuery)}" oninput="matSearchQuery=this.value;render()" placeholder="Search PDFs, notes, videos, subjects, or topics..." class="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs" />
+      <div class="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+        <button onclick="matViewMode='tree';render()" class="px-3 py-1 rounded-lg text-xs font-bold ${matViewMode==='tree'?'bg-indigo-600 text-white':'text-slate-600 dark:text-slate-300'}">Tree View</button>
+        <button onclick="matViewMode='all';render()" class="px-3 py-1 rounded-lg text-xs font-bold ${matViewMode==='all'?'bg-indigo-600 text-white':'text-slate-600 dark:text-slate-300'}">All Items</button>
+      </div>
     </div>
+
+    <div class="p-2.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/60 text-[11px] text-sky-800 dark:text-sky-200">
+      💡 <b>Quota Tip (Free Plan):</b> Prefer <b>Google Drive share links</b> ("Anyone with link") for large PDFs (&gt; 1 MB) and compressed WebP/JPEG for banners to keep Firestore fast & free.
+    </div>
+
+    ${matViewMode === 'tree' && !q ? `
+      <div class="space-y-3">
+        ${tree.map(sub => {
+          const sClosed = adminCollapsedSubjects.has('M_' + sub.id);
+          return `
+            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+              <button onclick="toggleAdminSubCollapse('M_${esc(sub.id)}')" class="w-full px-4 py-3 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60 text-left">
+                <span class="font-extrabold text-sm">${sClosed ? '▸' : '▾'} ${esc(sub.name)}</span>
+                <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">${sub.count} item${sub.count===1?'':'s'} • ${sub.topics.length} topic${sub.topics.length===1?'':'s'}</span>
+              </button>
+              ${!sClosed ? `
+                <div class="p-3 space-y-3">
+                  ${sub.topics.map(top => {
+                    const tKey = `M_${sub.id}::${top.id}`;
+                    const tClosed = adminCollapsedTopics.has(tKey);
+                    return `
+                      <div class="border border-slate-100 dark:border-slate-800 rounded-xl p-2.5">
+                        <button onclick="toggleAdminTopCollapse('${esc(tKey)}')" class="w-full flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200 mb-2">
+                          <span>${tClosed ? '▸' : '▾'} ${esc(top.name)}</span>
+                          <span class="text-[10px] text-slate-400">${top.items.length} item${top.items.length===1?'':'s'}</span>
+                        </button>
+                        ${!tClosed ? `<div class="grid md:grid-cols-2 lg:grid-cols-3 gap-3">${top.items.map(renderAdminMaterialCard).join('')}</div>` : ''}
+                      </div>`;
+                  }).join('')}
+                </div>` : ''}
+            </div>`;
+        }).join('') || `<p class="text-xs text-slate-500 py-10 text-center">No materials in this category.</p>`}
+      </div>
+    ` : `
+      <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+        ${list.map(renderAdminMaterialCard).join('') || `<p class="text-xs text-slate-500 col-span-full py-10 text-center">No materials match your search.</p>`}
+      </div>
+    `}
   `;
 }
 
@@ -2430,31 +3798,160 @@ async function deleteMaterial(id) {
   showToast('Material soft-deleted safely.');
 }
 
+// Reusable Full-Screen In-App PDF.js Preview Modal (Admin)
+let adminEyeComfort = false;
+
+function extractDriveFileId(url) {
+  const m = String(url || '').match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : null;
+}
+
+function dataUrlToUint8Array(dataUrl) {
+  const parts = String(dataUrl).split(',');
+  const b64 = parts[1] || parts[0];
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function closeAdminPdfViewer() {
+  if (adminPdfState && adminPdfState.pdfDoc) {
+    try { adminPdfState.pdfDoc.destroy(); } catch (e) {}
+  }
+  adminPdfState = null;
+  const root = document.getElementById('pdfViewerRoot');
+  if (root) root.innerHTML = '';
+}
+
+function toggleAdminEyeComfort() {
+  adminEyeComfort = !adminEyeComfort;
+  const shell = document.getElementById('adminPdfShell');
+  const btn = document.getElementById('adminPdfEyeBtn');
+  if (shell) shell.classList.toggle('eye-comfort-surface', adminEyeComfort);
+  if (btn) btn.className = `px-2 py-1 rounded-lg text-[11px] font-bold ${adminEyeComfort ? 'bg-amber-400 text-slate-900' : 'bg-white/15 text-white'}`;
+}
+
+async function renderAdminPdfPage() {
+  if (!adminPdfState || !adminPdfState.pdfDoc) return;
+  const st = adminPdfState;
+  st.page = Math.max(1, Math.min(st.numPages, st.page));
+  const ind = document.getElementById('adminPdfPageInd');
+  if (ind) ind.textContent = `Page ${st.page} / ${st.numPages}`;
+  const canvas = document.getElementById('adminPdfCanvas');
+  if (!canvas) return;
+  const page = await st.pdfDoc.getPage(st.page);
+  const containerW = Math.min(window.innerWidth - 24, 920);
+  const baseVp = page.getViewport({ scale: 1 });
+  const scale = (containerW / baseVp.width) * (st.zoom || 1);
+  const vp = page.getViewport({ scale });
+  canvas.width = vp.width;
+  canvas.height = vp.height;
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+}
+
+function stepAdminPdfPage(delta) {
+  if (!adminPdfState || !adminPdfState.pdfDoc) return;
+  adminPdfState.page = Math.max(1, Math.min(adminPdfState.numPages, adminPdfState.page + delta));
+  renderAdminPdfPage();
+}
+
+function zoomAdminPdf(mode) {
+  if (!adminPdfState || !adminPdfState.pdfDoc) return;
+  if (mode === 'fit') adminPdfState.zoom = 1.0;
+  else if (mode === '+') adminPdfState.zoom = Math.min(2.5, Number(((adminPdfState.zoom || 1) + 0.2).toFixed(2)));
+  else adminPdfState.zoom = Math.max(0.6, Number(((adminPdfState.zoom || 1) - 0.2).toFixed(2)));
+  renderAdminPdfPage();
+}
+
 async function previewMaterial(id) {
   const m = state.materials.find(x => x.id === id);
   if (!m) return;
-  let bodyHTML = '';
-  if (m.url) {
-    const embed = toEmbedUrl(m.url, m.kind);
-    bodyHTML += `<iframe src="${esc(embed)}" class="w-full h-[55vh] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100" allowfullscreen></iframe>`;
-  } else if (m.chunked) {
-    const localData = await idbGet(m.id);
-    if (localData) {
-      bodyHTML += `<iframe src="${localData}" class="w-full h-[55vh] rounded-xl border border-slate-200 dark:border-slate-700"></iframe>`;
-    } else {
-      bodyHTML += `<div class="p-6 text-center text-xs text-slate-500">PDF chunks are synced to Firestore (${m.chunkCount} chunks). Students load them automatically.</div>`;
-    }
-  }
-  if (m.pairedPdfUrl) {
-    bodyHTML += `<div class="mt-3 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 flex items-center justify-between text-xs"><span class="font-semibold">Paired Notes / PDF</span><a href="${esc(m.pairedPdfUrl)}" target="_blank" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold">Open PDF</a></div>`;
+  if (m.kind === 'video' && m.url) {
+    let bodyHTML = `<iframe src="${esc(toEmbedUrl(m.url, 'video'))}" class="w-full h-[55vh] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100" allowfullscreen></iframe>`;
+    if (m.pairedPdfUrl) bodyHTML += `<div class="mt-3 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 flex items-center justify-between text-xs"><span class="font-semibold">Paired Notes / PDF</span><a href="${esc(m.pairedPdfUrl)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-sky-600 text-white font-bold">Open PDF</a></div>`;
+    return openModal(m.title, bodyHTML, 'max-w-3xl');
   }
   if (!m.url && !m.chunked) {
-    bodyHTML = `<div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-2 text-xs">
-      <p class="font-semibold">${esc(m.description || '')}</p>
-      <ul class="list-disc pl-5 space-y-1">${(m.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
-    </div>`;
+    return openModal(m.title, `<div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800 space-y-2 text-xs"><p class="font-semibold">${esc(m.description || '')}</p><ul class="list-disc pl-5 space-y-1">${(m.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul></div>`, 'max-w-2xl');
   }
-  openModal(m.title, bodyHTML, 'max-w-3xl');
+
+  const sName = getSubjectName(m.subjectId, m.subject || '');
+  const tName = m.topicId ? getTopicName(m.topicId, '') : '';
+  adminPdfState = { mat: m, pdfDoc: null, page: 1, numPages: 0, zoom: 1.0 };
+
+  const root = document.getElementById('pdfViewerRoot');
+  root.innerHTML = `
+    <div id="adminPdfShell" class="fixed inset-0 z-[95] flex flex-col bg-slate-900 text-white ${adminEyeComfort ? 'eye-comfort-surface' : ''}">
+      <div class="px-3 py-2.5 bg-slate-950/90 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+        <button onclick="closeAdminPdfViewer()" class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold">← Close</button>
+        <div class="min-w-0 flex-1 text-center">
+          <p class="font-bold text-xs truncate">${esc(m.title)}</p>
+          <p class="text-[10px] text-slate-300 truncate">${esc(sName)}${tName ? ' › ' + esc(tName) : ''}${m.allowDownload === false ? ' • View Only' : ''}</p>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button id="adminPdfEyeBtn" onclick="toggleAdminEyeComfort()" class="px-2 py-1 rounded-lg text-[11px] font-bold ${adminEyeComfort ? 'bg-amber-400 text-slate-900' : 'bg-white/15 text-white'}" title="Eye-Comfort Dark Mode">👁</button>
+          ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener" class="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold">Open External</a>` : ''}
+        </div>
+      </div>
+      <div id="adminPdfControls" class="hidden px-3 py-1.5 bg-slate-950/80 border-b border-white/10 flex items-center justify-center gap-2 text-xs shrink-0">
+        <button onclick="stepAdminPdfPage(-1)" class="px-2.5 py-1 rounded-lg bg-white/15 font-bold">Prev</button>
+        <span id="adminPdfPageInd" class="font-mono font-bold px-2">Page 1 / 1</span>
+        <button onclick="stepAdminPdfPage(1)" class="px-2.5 py-1 rounded-lg bg-white/15 font-bold">Next</button>
+        <span class="opacity-30">|</span>
+        <button onclick="zoomAdminPdf('-')" class="px-2 py-1 rounded-lg bg-white/15 font-bold">−</button>
+        <button onclick="zoomAdminPdf('fit')" class="px-2 py-1 rounded-lg bg-white/15 font-bold">Fit</button>
+        <button onclick="zoomAdminPdf('+')" class="px-2 py-1 rounded-lg bg-white/15 font-bold">+</button>
+      </div>
+      <div id="adminPdfBody" class="flex-1 overflow-auto flex flex-col items-center justify-center p-3">
+        <p class="text-xs text-slate-300 animate-pulse">Loading PDF preview...</p>
+      </div>
+    </div>`;
+
+  const bodyEl = document.getElementById('adminPdfBody');
+  const ctrlEl = document.getElementById('adminPdfControls');
+
+  // 1. Uploaded/chunked local PDF via PDF.js
+  if (m.chunked) {
+    try {
+      const localData = await idbGet(m.id);
+      if (localData && typeof pdfjsLib !== 'undefined') {
+        const bytes = dataUrlToUint8Array(localData);
+        const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
+        adminPdfState.pdfDoc = doc; adminPdfState.numPages = doc.numPages; adminPdfState.page = 1;
+        ctrlEl.classList.remove('hidden');
+        bodyEl.className = 'flex-1 overflow-auto flex justify-center items-start p-3';
+        bodyEl.innerHTML = `<canvas id="adminPdfCanvas" class="pdf-page-canvas rounded-lg shadow-2xl bg-white max-w-full"></canvas>`;
+        await renderAdminPdfPage();
+        return;
+      }
+    } catch (e) {}
+    bodyEl.innerHTML = `<p class="text-xs text-slate-300 text-center max-w-sm">PDF chunks are stored in Firestore (${m.chunkCount || 0} chunks). Students download & render them automatically inside the Student App PDF.js viewer.</p>`;
+    return;
+  }
+
+  // 2. Google Drive preview iframe
+  const driveId = extractDriveFileId(m.url);
+  if (driveId) {
+    bodyEl.className = 'flex-1 overflow-hidden p-0 w-full';
+    bodyEl.innerHTML = `<iframe src="https://drive.google.com/file/d/${esc(driveId)}/preview" class="w-full h-full border-0 bg-white" allowfullscreen></iframe>`;
+    return;
+  }
+
+  // 3. External PDF URL -> try PDF.js first, fallback to Google Docs viewer
+  if (typeof pdfjsLib !== 'undefined') {
+    try {
+      const doc = await pdfjsLib.getDocument({ url: m.url }).promise;
+      adminPdfState.pdfDoc = doc; adminPdfState.numPages = doc.numPages; adminPdfState.page = 1;
+      ctrlEl.classList.remove('hidden');
+      bodyEl.className = 'flex-1 overflow-auto flex justify-center items-start p-3';
+      bodyEl.innerHTML = `<canvas id="adminPdfCanvas" class="pdf-page-canvas rounded-lg shadow-2xl bg-white max-w-full"></canvas>`;
+      await renderAdminPdfPage();
+      return;
+    } catch (e) {}
+  }
+  bodyEl.className = 'flex-1 overflow-hidden p-0 w-full';
+  bodyEl.innerHTML = `<iframe src="https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(m.url)}" class="w-full h-full border-0 bg-white"></iframe>`;
 }
 
 // =============================================================================
@@ -2815,12 +4312,15 @@ function viewSettings() {
           <p><b>Admin Auth:</b> ${CloudBridge.user ? esc(CloudBridge.user.email) + ' ✓' : 'Not signed in'}</p>
           <p><b>Last Smart Sync:</b> ${esc(state.settings.lastSyncAt || 'Never')}</p>
           <p><b>Last Auto-Backup:</b> ${bkp ? `${esc(bkp.label)} (${esc(bkp.reason)})` : 'Created automatically on first sync'}</p>
+          <p><b>Last Full JSON Export:</b> ${state.settings.lastFullBackupAt ? new Date(state.settings.lastFullBackupAt).toLocaleString('en-IN') : 'Never (recommended weekly)'}</p>
           <p><b>App Version:</b> <span class="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold">SSL Admin • ${esc(APP_VERSION)}</span></p>
         </div>
         <div class="flex flex-wrap gap-2">
           <button onclick="openCloudModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">Open Cloud Box</button>
           <button onclick="CloudBridge.pushAllLocalData()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Smart Push Sync</button>
-          <button onclick="CloudBridge.pullAllFromCloud()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold">Smart Pull Latest</button>
+          <button onclick="CloudBridge.pullAllFromCloud(false)" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold">Delta Pull</button>
+          <button onclick="CloudBridge.pullAllFromCloud(true)" class="px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold">Force Full Pull</button>
+          <button onclick="adminCheckForAppUpdate(true)" class="px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold">Check for Updates</button>
           <button onclick="restoreLastSyncBackup()" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5" ${bkp ? '' : 'disabled style="opacity:.5"'}>
             <i data-lucide="undo-2" class="w-3.5 h-3.5"></i> Restore Last Backup (Undo Sync)
           </button>
@@ -2828,7 +4328,7 @@ function viewSettings() {
       </div>
 
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
-        <h3 class="font-bold text-sm">Library, Fee Offers & Student App Settings</h3>
+        <h3 class="font-bold text-sm">Library, Security, Fee Offers & Student App Settings</h3>
         <div class="space-y-2.5 text-xs">
           <div>
             <label class="font-semibold text-slate-500">Library Name</label>
@@ -2844,6 +4344,31 @@ function viewSettings() {
               <input id="setFee" type="number" value="${esc(state.settings.defaultMonthlyFee)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
             </div>
           </div>
+
+          <!-- Absence Alert & Single-Device Login Lock -->
+          <div class="p-3 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800/60 space-y-2">
+            <p class="font-bold text-indigo-800 dark:text-indigo-200">Retention & Anti-Sharing Security</p>
+            <div class="grid sm:grid-cols-2 gap-2">
+              <div>
+                <label class="text-[10px] font-semibold text-slate-500">Absence Alert Threshold</label>
+                <select id="setAbsenceDays" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold">
+                  ${[3,4,5].map(d => `<option value="${d}" ${Number(state.settings.absenceAlertDays||3)===d?'selected':''}>${d} Days Absent</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="text-[10px] font-semibold text-slate-500">Single-Device Policy</label>
+                <select id="setDevicePolicy" class="w-full mt-0.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-semibold">
+                  <option value="block" ${(state.settings.singleDevicePolicy||'block')==='block'?'selected':''}>Require Admin Reset</option>
+                  <option value="auto_logout" ${state.settings.singleDevicePolicy==='auto_logout'?'selected':''}>Auto-Logout Old Device</option>
+                </select>
+              </div>
+            </div>
+            <label class="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200">
+              <input id="setDeviceLock" type="checkbox" ${state.settings.singleDeviceLockEnabled!==false?'checked':''} />
+              Enable Single-Device Login Lock (prevents PIN sharing)
+            </label>
+          </div>
+
           <div class="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 space-y-2">
             <p class="font-bold text-amber-800 dark:text-amber-300">Default Multi-Month Offer Discounts (₹)</p>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2878,12 +4403,12 @@ function viewSettings() {
 
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 lg:col-span-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <h3 class="font-bold text-sm">Branches, Wi-Fi Passwords & Backup Tools</h3>
+          <h3 class="font-bold text-sm">Branches, Wi-Fi Passwords & Weekly Full Backup Tools</h3>
           <span class="text-[11px] font-mono text-slate-400">Version: ${esc(APP_VERSION)}</span>
         </div>
         <div class="flex flex-wrap gap-2">
           <button onclick="openBranchModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="building-2" class="w-4 h-4"></i> Manage Branches & Wi-Fi</button>
-          <button onclick="exportFullBackup()" class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Export JSON Backup</button>
+          <button onclick="exportFullBackup()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"><i data-lucide="download" class="w-4 h-4"></i> Export Full Backup (JSON)</button>
           <label class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
             <i data-lucide="upload" class="w-4 h-4"></i> Import JSON Backup
             <input type="file" accept=".json" onchange="importFullBackup(event)" class="hidden" />
@@ -2891,17 +4416,24 @@ function viewSettings() {
           <button onclick="clearDemoDataOnly()" class="px-3.5 py-2 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 ml-auto"><i data-lucide="sparkles" class="w-4 h-4"></i> Clear Demo Data</button>
           <button onclick="resetDemoData()" class="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-bold">Reset Demo Data</button>
         </div>
-        <p class="text-[11px] text-slate-400">“Clear Demo Data” safely soft-deletes only built-in sample records and never touches your real students, receipts, or expenses.</p>
+        <p class="text-[11px] text-slate-400">Full JSON Export includes ALL collections (branches, seats, students, receipts, expenses, enquiries, waiting list, refundable deposits, subjects, topics, mock tests, PDFs, daily quizzes, banners, desk issues, settings & soft-delete tombstones).</p>
       </div>
     </div>
   `;
 }
 
 function saveSettingsForm() {
+  const now = Date.now();
+  const prevLock = state.settings.singleDeviceLockEnabled !== false;
+  const prevPolicy = state.settings.singleDevicePolicy || 'block';
+
   state.settings.libraryName = document.getElementById('setLibName').value.trim() || 'Super Study Library';
   state.settings.adminPhone = normalizeMobile(document.getElementById('setAdminPhone').value) || state.settings.adminPhone;
   state.settings.defaultMonthlyFee = Number(document.getElementById('setFee').value) || 700;
   state.settings.studentAppUrl = document.getElementById('setStudentUrl').value.trim();
+  state.settings.absenceAlertDays = Math.max(3, Math.min(5, Number(document.getElementById('setAbsenceDays')?.value) || 3));
+  state.settings.singleDeviceLockEnabled = !!document.getElementById('setDeviceLock')?.checked;
+  state.settings.singleDevicePolicy = document.getElementById('setDevicePolicy')?.value || 'block';
   state.settings.multiMonthDiscounts = {
     1: 0,
     2: 0,
@@ -2910,11 +4442,22 @@ function saveSettingsForm() {
     6: Math.max(0, Number(document.getElementById('setDisc6').value) || 0),
     12: Math.max(0, Number(document.getElementById('setDisc12').value) || 0)
   };
-  state.settings.updatedAt = Date.now();
+  state.settings.updatedAt = now;
+
+  // Propagate device-lock policy onto student docs so Student App reads it from its own doc
+  if (prevLock !== state.settings.singleDeviceLockEnabled || prevPolicy !== state.settings.singleDevicePolicy) {
+    activeOnly(state.students).forEach(s => {
+      s.singleDeviceLockEnabled = state.settings.singleDeviceLockEnabled;
+      s.singleDevicePolicy = state.settings.singleDevicePolicy;
+      s.updatedAt = now;
+      CloudBridge.pushStudent(s);
+    });
+  }
+
   saveLocalState();
   CloudBridge.pushDoc('admin_settings', 'main', state.settings);
   render();
-  showToast('Settings & offer discounts saved & synced.');
+  showToast('Settings, security policy & offer discounts saved ✓');
 }
 
 function openStudentApp() {
@@ -2923,30 +4466,149 @@ function openStudentApp() {
 }
 
 function exportFullBackup() {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const now = Date.now();
+  state.settings.lastFullBackupAt = now;
+  saveLocalState();
+  const payload = {
+    schemaVersion: 2,
+    exportedAt: new Date(now).toISOString(),
+    exportedAtTs: now,
+    appVersion: APP_VERSION,
+    ...state
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `super-study-library-backup-${todayIST()}.json`;
+  a.download = `super-study-library-full-backup-${todayIST()}.json`;
   a.click();
-  showToast('Backup JSON downloaded.');
+  backupBannerDismissed = false;
+  render();
+  showToast('Full JSON Backup downloaded (all collections & tombstones included) ✓');
 }
+
+let pendingRestoreJsonPayload = null;
 
 function importFullBackup(ev) {
   const file = ev.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  reader.onload = async () => {
+  reader.onload = () => {
     try {
       const parsed = JSON.parse(reader.result);
       if (!parsed.students || !parsed.branches) throw new Error('Invalid backup structure');
-      await savePreSyncBackup('Before JSON Import');
-      state = normalizeState({ ...buildDefaultState(), ...parsed });
-      saveLocalState();
-      render();
-      showToast('Backup restored! Pre-import snapshot saved for Undo.');
+      pendingRestoreJsonPayload = parsed;
+      const cnt = (k) => Array.isArray(parsed[k]) ? parsed[k].length : 0;
+      const tsStr = parsed.exportedAt ? new Date(parsed.exportedAt).toLocaleString('en-IN') : 'Unknown date';
+      openModal('Preview & Confirm JSON Restore', `
+        <div class="space-y-3 text-xs">
+          <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+            <p class="font-bold text-amber-800 dark:text-amber-200">Backup Snapshot Timestamp: ${esc(tsStr)}</p>
+            <p class="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">A Pre-Sync Auto Backup (Undo) of your current data will be saved automatically before restoring.</p>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Branches: <b>${cnt('branches')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Seats: <b>${cnt('seats')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Students: <b>${cnt('students')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Receipts: <b>${cnt('receipts')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Expenses: <b>${cnt('expenses')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Deposits: <b>${cnt('deposits')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Waitlist: <b>${cnt('waitingList')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Subjects: <b>${cnt('subjects')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Topics: <b>${cnt('topics')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Mock Tests: <b>${cnt('tests')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">PDFs/Notes: <b>${cnt('materials')}</b></div>
+            <div class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800">Daily Quizzes: <b>${cnt('dailyQuizzes')}</b></div>
+          </div>
+          <div class="flex gap-2 pt-2">
+            <button onclick="confirmRestoreJsonBackup()" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Confirm & Restore Backup</button>
+            <button onclick="pendingRestoreJsonPayload=null;closeModal()" class="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold">Cancel</button>
+          </div>
+        </div>
+      `, 'max-w-lg');
     } catch (e) { showToast('Invalid JSON backup: ' + e.message, 'error'); }
+    ev.target.value = '';
   };
   reader.readAsText(file);
+}
+
+async function confirmRestoreJsonBackup() {
+  if (!pendingRestoreJsonPayload) return;
+  const parsed = pendingRestoreJsonPayload;
+  pendingRestoreJsonPayload = null;
+  await savePreSyncBackup('Before JSON Import Restore');
+  state = normalizeState({ ...buildDefaultState(), ...parsed });
+  saveLocalState();
+  closeModal();
+  render();
+  showToast('Backup restored! Pre-import snapshot saved for Undo ✓');
+}
+
+// =============================================================================
+// IN-APP UPDATE CHECKER (Loop-Free version.json + GitHub Releases Fallback)
+// =============================================================================
+const ADMIN_UPDATE_CHECK_KEY = 'ssl_admin_last_update_check_v1';
+const ADMIN_VERSION_JSON_URL = 'https://hemantsinghpatel2-a11y.github.io/super-study-library/version.json';
+const ADMIN_GH_RELEASES_API = 'https://api.github.com/repos/hemantsinghpatel2-a11y/super-study-library/releases/latest';
+
+function isCapacitorNative() {
+  try { return !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()); }
+  catch (e) { return false; }
+}
+
+function isVersionNewer(remoteVer, localVer) {
+  if (!remoteVer || !localVer || localVer === 'Web') return false;
+  const r = String(remoteVer).replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const l = String(localVer).replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(r.length, l.length); i++) {
+    if ((r[i] || 0) > (l[i] || 0)) return true;
+    if ((r[i] || 0) < (l[i] || 0)) return false;
+  }
+  return false;
+}
+
+async function adminCheckForAppUpdate(manual = false) {
+  try {
+    const lastChk = Number(localStorage.getItem(ADMIN_UPDATE_CHECK_KEY) || 0);
+    if (!manual && Date.now() - lastChk < 6 * 60 * 60 * 1000) return;
+    localStorage.setItem(ADMIN_UPDATE_CHECK_KEY, String(Date.now()));
+    let info = null;
+    try {
+      const url = isCapacitorNative() ? ADMIN_VERSION_JSON_URL : `./version.json?t=${Date.now()}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (res.ok) info = await res.json();
+    } catch (e) {}
+    if (!info) {
+      try {
+        const res = await fetch(ADMIN_GH_RELEASES_API, { cache: 'no-store' });
+        if (res.ok) {
+          const rel = await res.json();
+          const admAsset = (rel.assets || []).find(a => /Admin/i.test(a.name));
+          info = {
+            versionName: String(rel.tag_name || '').replace(/^v/i, ''),
+            notes: rel.name || '',
+            adminApkUrl: admAsset ? admAsset.browser_download_url : rel.html_url
+          };
+        }
+      } catch (e) {}
+    }
+    if (!info || !info.versionName) {
+      if (manual) showToast('Could not check updates right now.', 'warning');
+      return;
+    }
+    const remoteClean = String(info.versionName).replace(/^v/i, '');
+    const isNative = isCapacitorNative();
+    if (isNative && isVersionNewer(remoteClean, APP_VERSION)) {
+      availableUpdate = { versionName: remoteClean, notes: info.notes || 'Bug fixes & upgrades', url: info.adminApkUrl || ADMIN_VERSION_JSON_URL };
+      render();
+    } else if (!isNative && manual) {
+      availableUpdate = { versionName: remoteClean, notes: 'Refresh to load the latest web version.', url: '', isWeb: true };
+      render();
+    } else if (manual) {
+      showToast(`You're on the latest version (${APP_VERSION}) ✓`);
+    }
+  } catch (e) {
+    if (manual) showToast('Update check failed.', 'warning');
+  }
 }
 
 async function clearDemoDataOnly() {
@@ -3035,7 +4697,7 @@ function openModal(title, bodyHTML, sizeClass = 'max-w-lg') {
 
 function closeModal() { document.getElementById('modalRoot').innerHTML = ''; }
 
-// Cloud Connection & Admin Auth Modal (with Smart Merge + Undo Sync)
+// Cloud Connection & Admin Auth Modal (with Smart Merge + Delta Sync + Undo Sync)
 function openCloudModal() {
   const configured = CloudBridge.isConfigured();
   const bkp = getBackupMeta();
@@ -3043,7 +4705,7 @@ function openCloudModal() {
     <div id="cloudModalContent" class="space-y-4 text-xs">
       <div class="p-3.5 rounded-xl border ${configured ? 'bg-emerald-50 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800' : 'bg-amber-50 border-amber-200 dark:bg-amber-950/30 dark:border-amber-800'}">
         <p class="font-bold text-sm">${configured ? 'Firebase Configured ✓' : 'Running in Local Mode'}</p>
-        <p class="mt-1 opacity-85">${configured ? `Connected to <b>${esc(FIREBASE_CONFIG.projectId)}</b>. Every sync compares <code>updatedAt</code> timestamps per record and auto-saves a rollback backup first.` : 'Paste your 6-line <code>FIREBASE_CONFIG</code> at the top of both files to sync across phones.'}</p>
+        <p class="mt-1 opacity-85">${configured ? `Connected to <b>${esc(FIREBASE_CONFIG.projectId)}</b>. Delta Sync pulls only records updated since your last sync and auto-saves a rollback backup first.` : 'Paste your 6-line <code>FIREBASE_CONFIG</code> at the top of both files to sync across phones.'}</p>
         <p class="mt-1 opacity-75">Last sync: ${esc(state.settings.lastSyncAt || 'Not synced yet')}</p>
       </div>
 
@@ -3061,9 +4723,13 @@ function openCloudModal() {
             <button onclick="adminFirebaseSignIn()" class="w-full py-2 rounded-xl bg-indigo-600 text-white font-bold">Sign In to Firebase</button>
           `}
         </div>
-        <div class="grid grid-cols-2 gap-2">
-          <button onclick="CloudBridge.pushAllLocalData()" class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Smart Push Sync</button>
-          <button onclick="CloudBridge.pullAllFromCloud()" class="py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold">Smart Pull Latest</button>
+        <div class="grid grid-cols-3 gap-2">
+          <button onclick="CloudBridge.pushAllLocalData()" class="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Smart Push</button>
+          <button onclick="CloudBridge.pullAllFromCloud(false)" class="py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold">Delta Pull</button>
+          <button onclick="CloudBridge.pullAllFromCloud(true)" class="py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white font-bold">Force Full</button>
+        </div>
+        <div class="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 text-[11px] text-sky-800 dark:text-sky-200">
+          <b>Firestore Rules Reminder:</b> Make sure the updated <code>firestore.rules</code> from your repo is pasted & published in Firebase Console → Firestore → Rules to enable syncing for Subjects, Topics, Daily Quizzes, Waitlist, Deposits, Attendance Logs & Single-Device Lock.
         </div>
       ` : ''}
 
@@ -3151,6 +4817,7 @@ function recalcStudentFeeModal() {
   const feeEl = document.getElementById('sfFee');
   const monthsEl = document.getElementById('sfMonths');
   const discEl = document.getElementById('sfDiscount');
+  const refDiscEl = document.getElementById('sfRefDiscount');
   const paidEl = document.getElementById('sfPaid');
   const breakdownEl = document.getElementById('sfBreakdown');
   const duePreviewEl = document.getElementById('sfDuePreview');
@@ -3160,11 +4827,13 @@ function recalcStudentFeeModal() {
   const monthlyFee = Math.max(0, Number(feeEl.value) || 0);
   const months = Math.max(1, Math.trunc(Number(monthsEl.value) || 1));
   const discount = discEl ? Math.max(0, Number(discEl.value) || 0) : 0;
+  const refDiscount = refDiscEl ? Math.max(0, Number(refDiscEl.value) || 0) : 0;
+  const totalDisc = discount + refDiscount;
   const baseTotal = monthlyFee * months;
-  const finalPayable = Math.max(0, baseTotal - discount);
+  const finalPayable = Math.max(0, baseTotal - totalDisc);
 
   if (breakdownEl) {
-    breakdownEl.innerHTML = `(${fmtINR(monthlyFee)} × ${months}m)${discount > 0 ? ` − ${fmtINR(discount)}` : ''} = <b class="text-indigo-700 dark:text-indigo-300 text-sm">${fmtINR(finalPayable)}</b>`;
+    breakdownEl.innerHTML = `(${fmtINR(monthlyFee)} × ${months}m)${discount > 0 ? ` − ${fmtINR(discount)}` : ''}${refDiscount > 0 ? ` − ${fmtINR(refDiscount)} ref` : ''} = <b class="text-indigo-700 dark:text-indigo-300 text-sm">${fmtINR(finalPayable)}</b>`;
   }
 
   if (paidEl && document.getElementById('sfNewAdmissionPaySection')) {
@@ -3202,13 +4871,15 @@ function openStudentModal(studentId = null, prefill = {}) {
     seatNumber: '', planType: prefill.planType || 'Full Day', lockerNo: '',
     monthlyFee: defaultFee, paidAmount: defaultFee, dueAmount: 0, dueDate: '',
     membershipStart: todayIST(), membershipExpiry: addMonths(todayIST(), 1),
-    targetExam: '', email: '', address: '', gender: 'Male', isVip: false, isActiveAccount: true
+    targetExam: '', email: '', address: '', referredBy: '', referredByStudentId: '',
+    gender: 'Male', isVip: false, isActiveAccount: true
   };
   const availSeats = activeOnly(state.seats).filter(x => x.branchId === s.branchId && (x.status === 'available' || x.id === s.seatNumber));
   const initMonths = existing ? Number(existing.lastDurationMonths || 1) : 1;
+  const otherStudents = activeOnly(state.students).filter(x => x.id !== s.id);
 
   openModal(existing ? `Edit Student — ${s.name}` : 'Add New Student (Admission)', `
-    <form onsubmit="saveStudentForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
+    <form onsubmit="saveStudentForm(event, '${esc(existing ? existing.id : '')}', '${esc(prefill.waitingId || '')}')" class="space-y-3 text-xs">
       <div class="grid sm:grid-cols-2 gap-2.5">
         <div>
           <label class="font-semibold text-slate-500">Full Name *</label>
@@ -3220,9 +4891,15 @@ function openStudentModal(studentId = null, prefill = {}) {
         </div>
       </div>
 
-      <div>
-        <label class="font-semibold text-slate-500">Student Address (Village / Mohalla / Full Address)</label>
-        <input id="sfAddress" value="${esc(s.address || '')}" placeholder="e.g. Near Bus Stand, Kupda, Banswara" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+      <div class="grid sm:grid-cols-3 gap-2.5">
+        <div class="sm:col-span-2">
+          <label class="font-semibold text-slate-500">Student Address (Village / Mohalla / Full Address)</label>
+          <input id="sfAddress" value="${esc(s.address || '')}" placeholder="e.g. Near Bus Stand, Kupda, Banswara" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+        <div>
+          <label class="font-semibold text-slate-500">Locker No (Optional)</label>
+          <input id="sfLockerNo" value="${esc(s.lockerNo || '')}" placeholder="e.g. L-05" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono" />
+        </div>
       </div>
 
       <div class="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60">
@@ -3252,6 +4929,21 @@ function openStudentModal(studentId = null, prefill = {}) {
           <select id="sfPlan" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
             ${['Full Day','Morning','Afternoon','Evening'].map(p => `<option ${s.planType===p?'selected':''}>${p}</option>`).join('')}
           </select>
+        </div>
+      </div>
+
+      <!-- Referral Tracking -->
+      <div class="grid sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-violet-50/60 dark:bg-violet-950/20 border border-violet-200 dark:border-violet-800/60">
+        <div class="sm:col-span-2">
+          <label class="font-semibold text-violet-800 dark:text-violet-300">Referred By (Search student or type name)</label>
+          <input id="sfReferredBy" list="sfReferrerList" value="${esc(s.referredBy || '')}" placeholder="Optional — select existing student or free text" class="w-full mt-1 px-3 py-2 rounded-xl border border-violet-200 dark:border-violet-700 bg-white dark:bg-slate-900" />
+          <datalist id="sfReferrerList">
+            ${otherStudents.map(rs => `<option value="${esc(rs.name)}" data-id="${esc(rs.id)}">${esc(branchName(rs.branchId))} • ${esc(rs.seatNumber||'—')}</option>`).join('')}
+          </datalist>
+        </div>
+        <div>
+          <label class="font-semibold text-violet-800 dark:text-violet-300">Referral Disc (₹)</label>
+          <input id="sfRefDiscount" type="number" min="0" value="${esc(s.referralDiscount || 0)}" oninput="recalcStudentFeeModal()" class="w-full mt-1 px-3 py-2 rounded-xl border border-violet-200 dark:border-violet-700 bg-white dark:bg-slate-900" />
         </div>
       </div>
 
@@ -3301,7 +4993,7 @@ function openStudentModal(studentId = null, prefill = {}) {
         <!-- Fee Collection Section (New Admission) -->
         <div id="sfNewAdmissionPaySection" class="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-2.5">
           <div class="flex items-center justify-between">
-            <label class="font-bold text-emerald-800 dark:text-emerald-300">Fee Collection</label>
+            <label class="font-bold text-emerald-800 dark:text-emerald-300">Fee Collection (Tuition)</label>
             <span class="text-[11px]">Due Balance: <span id="sfDuePreview" class="font-extrabold text-emerald-600">₹0</span></span>
           </div>
           <div class="grid grid-cols-3 gap-1.5">
@@ -3329,6 +5021,27 @@ function openStudentModal(studentId = null, prefill = {}) {
             <label class="font-semibold text-rose-600 dark:text-rose-400">Due / Promise Date (Optional)</label>
             <input id="sfDueDate" type="date" class="w-full mt-1 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900" />
           </div>
+        </div>
+
+        <!-- Optional Separate Security Deposit & Locker Fee -->
+        <div class="p-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <label class="font-bold text-amber-800 dark:text-amber-300">Optional Security Deposit / Locker Fee (Separate Bucket)</label>
+            <span class="text-[10px] text-amber-700 dark:text-amber-300">Excluded from Monthly Profit</span>
+          </div>
+          <div class="grid sm:grid-cols-2 gap-2">
+            <div>
+              <label class="font-semibold text-slate-500">Security Deposit (₹)</label>
+              <input id="sfSecDeposit" type="number" min="0" value="0" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+            </div>
+            <div>
+              <label class="font-semibold text-slate-500">Locker Fee (₹)</label>
+              <input id="sfLockerFee" type="number" min="0" value="0" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+            </div>
+          </div>
+          <label class="flex items-center gap-2 font-semibold text-amber-800 dark:text-amber-200">
+            <input id="sfSecRefundable" type="checkbox" checked /> Security Deposit is Refundable
+          </label>
         </div>
       ` : `
         <div class="grid sm:grid-cols-3 gap-2.5">
@@ -3367,7 +5080,7 @@ function openStudentModal(studentId = null, prefill = {}) {
   recalcStudentFeeModal();
 }
 
-function saveStudentForm(ev, existingId) {
+function saveStudentForm(ev, existingId, waitingId = '') {
   ev.preventDefault();
   const mobile = normalizeMobile(document.getElementById('sfMobile').value);
   if (mobile.length !== 10) return showToast('Enter a valid 10-digit mobile number.', 'error');
@@ -3377,9 +5090,12 @@ function saveStudentForm(ev, existingId) {
   const monthlyFee = Math.max(0, Number(document.getElementById('sfFee').value) || 0);
   const months = Math.max(1, Math.trunc(Number(document.getElementById('sfMonths').value) || 1));
   const discount = Math.max(0, Number(document.getElementById('sfDiscount').value) || 0);
-  const offerNote = (document.getElementById('sfOfferNote').value || '').trim();
+  const referralDiscount = Math.max(0, Number(document.getElementById('sfRefDiscount')?.value) || 0);
+  const totalDiscount = discount + referralDiscount;
+  const offerNoteRaw = (document.getElementById('sfOfferNote').value || '').trim();
+  const offerNote = referralDiscount > 0 ? (offerNoteRaw ? `${offerNoteRaw} + Ref Disc` : 'Referral Discount') : offerNoteRaw;
   const baseAmount = monthlyFee * months;
-  const finalAmount = Math.max(0, baseAmount - discount);
+  const finalAmount = Math.max(0, baseAmount - totalDiscount);
 
   const newSeatId = document.getElementById('sfSeat').value;
   const existing = existingId ? state.students.find(x => x.id === existingId) : null;
@@ -3387,11 +5103,15 @@ function saveStudentForm(ev, existingId) {
   const oldSeatId = existing ? existing.seatNumber : '';
   const now = Date.now();
   const address = (document.getElementById('sfAddress').value || '').trim();
+  const lockerNo = (document.getElementById('sfLockerNo')?.value || '').trim();
+  const referredBy = (document.getElementById('sfReferredBy')?.value || '').trim();
+  const refMatch = referredBy ? activeOnly(state.students).find(rs => rs.id !== existingId && rs.name.trim().toLowerCase() === referredBy.toLowerCase()) : null;
 
   let paid = 0;
   let due = 0;
   let dueDate = '';
   let newReceipt = null;
+  const newDeposits = [];
 
   if (!existing) {
     const rawPaid = Math.max(0, Number(document.getElementById('sfPaid').value) || 0);
@@ -3414,6 +5134,10 @@ function saveStudentForm(ev, existingId) {
     name: document.getElementById('sfName').value.trim(),
     mobile,
     address,
+    lockerNo,
+    referredBy,
+    referredByStudentId: refMatch ? refMatch.id : (existing && existing.referredBy === referredBy ? (existing.referredByStudentId || '') : ''),
+    referralDiscount,
     accessCode: document.getElementById('sfCode').value.trim() || generateAccessCode(6),
     branchId: document.getElementById('sfBranch').value,
     seatNumber: newSeatId,
@@ -3429,40 +5153,78 @@ function saveStudentForm(ev, existingId) {
     targetExam: document.getElementById('sfExam').value.trim(),
     isActiveAccount: document.getElementById('sfActive').checked,
     isVip: document.getElementById('sfVip').checked,
+    // Propagate Single-Device Lock policy onto student record
+    singleDeviceLockEnabled: state.settings.singleDeviceLockEnabled !== false,
+    singleDevicePolicy: state.settings.singleDevicePolicy || 'block',
+    activeDeviceId: existing ? (existing.activeDeviceId || '') : '',
+    activeDeviceLabel: existing ? (existing.activeDeviceLabel || '') : '',
+    activeDeviceAt: existing ? (existing.activeDeviceAt || 0) : 0,
+    deviceLockRequestedAt: existing ? (existing.deviceLockRequestedAt || 0) : 0,
+    deviceLockRequestedLabel: existing ? (existing.deviceLockRequestedLabel || '') : '',
+    lastCheckInAt: existing ? (existing.lastCheckInAt || 0) : 0,
+    lastActivityAt: existing ? (existing.lastActivityAt || 0) : 0,
     pinUpdatedAt: now,
     updatedAt: now,
     isDeleted: false
   };
 
-  if (!existing && paid > 0) {
+  if (!existing) {
     const payMode = document.getElementById('sfPayMode') ? document.getElementById('sfPayMode').value : 'Cash';
     const payNote = document.getElementById('sfPayNote') ? document.getElementById('sfPayNote').value.trim() : '';
-    newReceipt = {
-      id: uid('RCP'),
-      branchId: rec.branchId,
-      studentId: rec.id,
-      studentName: rec.name,
-      studentMobile: rec.mobile,
-      address: rec.address,
-      seatNumber: rec.seatNumber || '—',
-      amount: paid,
-      months,
-      durationMonths: months,
-      baseAmount,
-      discount,
-      offerNote,
-      finalAmount,
-      dueBalanceAfter: due,
-      mode: payMode,
-      paymentNote: payNote,
-      date: todayIST(),
-      status: 'Verified',
-      remarks: payNote || (due > 0 ? `Admission (Partial Paid • Due ${fmtINR(due)})` : `Admission (${months} Month${months===1?'':'s'})`),
-      newExpiry: rec.membershipExpiry,
-      updatedAt: now,
-      isDeleted: false
-    };
-    state.receipts.unshift(newReceipt);
+    if (paid > 0) {
+      newReceipt = {
+        id: uid('RCP'),
+        branchId: rec.branchId,
+        studentId: rec.id,
+        studentName: rec.name,
+        studentMobile: rec.mobile,
+        address: rec.address,
+        seatNumber: rec.seatNumber || '—',
+        amount: paid,
+        months,
+        durationMonths: months,
+        baseAmount,
+        discount: totalDiscount,
+        referralDiscount,
+        offerNote,
+        finalAmount,
+        dueBalanceAfter: due,
+        mode: payMode,
+        paymentNote: payNote,
+        date: todayIST(),
+        status: 'Verified',
+        remarks: payNote || (due > 0 ? `Admission (Partial Paid • Due ${fmtINR(due)})` : `Admission (${months} Month${months===1?'':'s'})`),
+        newExpiry: rec.membershipExpiry,
+        updatedAt: now,
+        isDeleted: false
+      };
+      state.receipts.unshift(newReceipt);
+    }
+
+    // Separate Security Deposit & Locker Fee entries (NEVER added to tuition receipts!)
+    const secDepAmt = Math.max(0, Number(document.getElementById('sfSecDeposit')?.value) || 0);
+    const lockerFeeAmt = Math.max(0, Number(document.getElementById('sfLockerFee')?.value) || 0);
+    const secRef = !!document.getElementById('sfSecRefundable')?.checked;
+    if (secDepAmt > 0) {
+      const dp = {
+        id: uid('DEP'), studentId: rec.id, studentName: rec.name, branchId: rec.branchId,
+        entryType: 'security_deposit', amount: secDepAmt, lockerNo: rec.lockerNo,
+        refundable: secRef, status: 'Held', paidDate: todayIST(), paymentMode: payMode,
+        refundDate: '', refundMode: '', updatedAt: now, isDeleted: false
+      };
+      state.deposits.unshift(dp);
+      newDeposits.push(dp);
+    }
+    if (lockerFeeAmt > 0) {
+      const lf = {
+        id: uid('DEP'), studentId: rec.id, studentName: rec.name, branchId: rec.branchId,
+        entryType: 'locker_fee', amount: lockerFeeAmt, lockerNo: rec.lockerNo,
+        refundable: false, status: 'Paid', paidDate: todayIST(), paymentMode: payMode,
+        refundDate: '', refundMode: '', updatedAt: now, isDeleted: false
+      };
+      state.deposits.unshift(lf);
+      newDeposits.push(lf);
+    }
   }
 
   if (oldSeatId && oldSeatId !== newSeatId) {
@@ -3481,13 +5243,23 @@ function saveStudentForm(ev, existingId) {
     state.students.unshift(rec);
   }
 
+  // Mark waitlist item as Enrolled if opened via "Enroll to Seat"
+  if (waitingId) {
+    const w = state.waitingList.find(x => x.id === waitingId && !x.isDeleted);
+    if (w) {
+      w.status = 'Enrolled'; w.updatedAt = now;
+      CloudBridge.pushDoc('admin_waiting_list', w.id, w);
+    }
+  }
+
   saveLocalState();
   CloudBridge.pushStudent(rec, oldMobile);
   if (newReceipt) CloudBridge.pushDoc('receipts', newReceipt.id, newReceipt);
+  newDeposits.forEach(d => CloudBridge.pushDoc('admin_deposits', d.id, d));
   closeModal();
   render();
   if (existing) showToast(`Updated ${rec.name} ✓`);
-  else if (newReceipt) showToast(`Added ${rec.name} • Receipt ${newReceipt.id} (${fmtINR(paid)})${due>0 ? ` • Due ${fmtINR(due)}` : ''} ✓`);
+  else if (newReceipt) showToast(`Added ${rec.name} • Receipt ${newReceipt.id} (${fmtINR(paid)})${due>0 ? ` • Due ${fmtINR(due)}` : ''}${newDeposits.length ? ` • ${newDeposits.length} deposit/locker logged separately` : ''} ✓`);
   else showToast(`Added ${rec.name} (Pay Later • Due ${fmtINR(due)}) ✓`);
 }
 
@@ -3978,9 +5750,12 @@ function openExpenseModal() {
           <option>Internet</option><option>Electricity</option><option>Rent</option><option>Maintenance</option><option>Magazines</option><option>Staff</option><option>Other</option>
         </select>
       </div>
-      <div class="grid grid-cols-2 gap-2">
+      <div class="grid grid-cols-3 gap-2">
         <input id="exAmt" type="number" required placeholder="Amount (₹)" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
-        <input id="exDate" type="date" value="${todayIST()}" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        <select id="exMode" class="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+          <option>Cash</option><option>UPI</option><option>Online</option><option>Bank Transfer</option>
+        </select>
+        <input id="exDate" type="date" value="${todayIST()}" class="px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
       </div>
       <button type="submit" class="w-full py-2.5 rounded-xl bg-rose-600 text-white font-bold">Save Expense</button>
     </form>
@@ -3994,6 +5769,7 @@ function saveExpenseForm(ev) {
     title: document.getElementById('exTitle').value.trim(),
     category: document.getElementById('exCat').value,
     amount: Number(document.getElementById('exAmt').value) || 0,
+    paymentMode: document.getElementById('exMode')?.value || 'Cash',
     date: document.getElementById('exDate').value,
     updatedAt: Date.now(), isDeleted: false
   };
@@ -4113,10 +5889,14 @@ function openTestModal(testId = null) {
   const existing = testId ? state.tests.find(x => x.id === testId) : null;
   const t = existing || {
     id: '', title: '', branchId: 'ALL', category: 'Full-Length Mock', subject: 'General Studies',
+    subjectId: '', topicId: '',
     mode: 'anytime', durationMinutes: 15, startDate: todayIST() + 'T09:00', endDate: addDays(todayIST(), 30) + 'T23:59',
     marksPerQuestion: 2, negativeMarking: 0.5, optionCount: 4, published: true, questions: []
   };
   editingQuestions = JSON.parse(JSON.stringify(t.questions || []));
+  const modSubs = getSubjectsForModule('mock');
+  const modTopics = t.subjectId ? getTopicsForSubject(t.subjectId, 'mock') : [];
+
   openModal(existing ? 'Edit Mock Test' : 'Create Mock Test (Manual + JSON)', `
     <form onsubmit="saveTestForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
       <div class="grid sm:grid-cols-2 gap-2.5">
@@ -4132,8 +5912,32 @@ function openTestModal(testId = null) {
           </select>
         </div>
         <div>
-          <label class="font-semibold text-slate-500">Subject</label>
-          <input id="tfSubject" value="${esc(t.subject)}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+          <label class="font-semibold text-slate-500">Display Tag / Subject Label</label>
+          <input id="tfSubject" value="${esc(t.subject)}" placeholder="e.g. Rajasthan GK" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <!-- Subject -> Topic Hierarchy -->
+      <div class="grid sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60">
+        <div>
+          <div class="flex items-center justify-between">
+            <label class="font-bold text-amber-800 dark:text-amber-300">Subject Folder</label>
+            <button type="button" onclick="quickCreateSubjectForSelect('tfSubjectId','mock')" class="text-[10px] font-bold text-indigo-600">+ New Subject</button>
+          </div>
+          <select id="tfSubjectId" onchange="refreshDependentTopicSelect('tfSubjectId','tfTopicId','','mock')" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="">General / Uncategorized</option>
+            ${modSubs.map(s => `<option value="${esc(s.id)}" ${t.subjectId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <div class="flex items-center justify-between">
+            <label class="font-bold text-amber-800 dark:text-amber-300">Topic Folder</label>
+            <button type="button" onclick="quickCreateTopicForSelect('tfSubjectId','tfTopicId','mock')" class="text-[10px] font-bold text-indigo-600">+ New Topic</button>
+          </div>
+          <select id="tfTopicId" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="">General / Uncategorized</option>
+            ${modTopics.map(tp => `<option value="${esc(tp.id)}" ${t.topicId===tp.id?'selected':''}>${esc(tp.name)}</option>`).join('')}
+          </select>
         </div>
       </div>
 
@@ -4200,11 +6004,16 @@ function saveTestForm(ev, existingId) {
   ev.preventDefault();
   const validQs = editingQuestions.filter(q => q.text.trim());
   if (!validQs.length) return showToast('Add at least 1 question.', 'warning');
+  const subjectId = document.getElementById('tfSubjectId')?.value || '';
+  const topicId = document.getElementById('tfTopicId')?.value || '';
+  const subLabel = document.getElementById('tfSubject').value.trim() || (subjectId ? getSubjectName(subjectId, '') : 'General Studies');
   const t = {
     id: existingId || uid('TEST'),
     title: document.getElementById('tfTitle').value.trim(),
     branchId: document.getElementById('tfBranch').value,
-    subject: document.getElementById('tfSubject').value.trim(),
+    subject: subLabel,
+    subjectId,
+    topicId,
     mode: document.getElementById('tfMode').value,
     durationMinutes: Number(document.getElementById('tfDur').value) || 15,
     marksPerQuestion: Number(document.getElementById('tfPos').value) || 1,
@@ -4260,6 +6069,8 @@ function importBulkJsonTest() {
       title: parsed.title || 'Imported Mock Test',
       branchId: parsed.branchId || 'ALL',
       subject: parsed.subject || 'General Studies',
+      subjectId: parsed.subjectId || '',
+      topicId: parsed.topicId || '',
       mode: parsed.mode === 'fixed' ? 'fixed' : 'anytime',
       durationMinutes: Number(parsed.durationMinutes) || 15,
       marksPerQuestion: Number(parsed.marksPerQuestion) || 2,
@@ -4272,7 +6083,8 @@ function importBulkJsonTest() {
         text: String(q.text || ''),
         options: Array.isArray(q.options) ? q.options : [],
         correctIndex: Number(q.correctIndex || 0),
-        explanation: String(q.explanation || '')
+        explanation: String(q.explanation || ''),
+        topicId: q.topicId || parsed.topicId || ''
       }))
     };
     state.tests.unshift(t);
@@ -4282,10 +6094,13 @@ function importBulkJsonTest() {
   } catch (e) { showToast('Invalid JSON: ' + e.message, 'error'); }
 }
 
-// Material Modal (PDF / Note / Explanation Video + Drive Link / Small Chunked PDF)
+// Material Modal (PDF / Note / Explanation Video + Subject->Topic + Allow Download + Size Guard)
 function openMaterialModal(id = null) {
   const existing = id ? state.materials.find(x => x.id === id) : null;
-  const m = existing || { id: '', kind: 'pdf', branchId: 'ALL', title: '', month: new Date().toLocaleString('en-IN',{month:'long'}), year: String(new Date().getFullYear()), subject: 'Current Affairs', url: '', pairedPdfUrl: '', description: '', highlights: [], published: true };
+  const m = existing || { id: '', kind: 'pdf', branchId: 'ALL', title: '', month: new Date().toLocaleString('en-IN',{month:'long'}), year: String(new Date().getFullYear()), subject: 'Current Affairs', subjectId: '', topicId: '', url: '', pairedPdfUrl: '', description: '', highlights: [], allowDownload: true, published: true };
+  const modSubs = getSubjectsForModule('pdf');
+  const modTopics = m.subjectId ? getTopicsForSubject(m.subjectId, 'pdf') : [];
+
   openModal(existing ? 'Edit Study Material' : 'Upload PDF / Note / Explanation Video', `
     <form onsubmit="saveMaterialForm(event, '${esc(existing ? existing.id : '')}')" class="space-y-3 text-xs">
       <div class="grid sm:grid-cols-3 gap-2">
@@ -4305,8 +6120,32 @@ function openMaterialModal(id = null) {
           </select>
         </div>
         <div>
-          <label class="font-semibold text-slate-500">Subject</label>
-          <input id="mfSubject" value="${esc(m.subject||'')}" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+          <label class="font-semibold text-slate-500">Tag / Label</label>
+          <input id="mfSubject" value="${esc(m.subject||'')}" placeholder="Current Affairs" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800" />
+        </div>
+      </div>
+
+      <!-- Subject -> Topic Hierarchy -->
+      <div class="grid sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60">
+        <div>
+          <div class="flex items-center justify-between">
+            <label class="font-bold text-amber-800 dark:text-amber-300">Subject Folder</label>
+            <button type="button" onclick="quickCreateSubjectForSelect('mfSubjectId','pdf')" class="text-[10px] font-bold text-indigo-600">+ New Subject</button>
+          </div>
+          <select id="mfSubjectId" onchange="refreshDependentTopicSelect('mfSubjectId','mfTopicId','','pdf')" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="">General / Uncategorized</option>
+            ${modSubs.map(s => `<option value="${esc(s.id)}" ${m.subjectId===s.id?'selected':''}>${esc(s.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <div class="flex items-center justify-between">
+            <label class="font-bold text-amber-800 dark:text-amber-300">Topic Folder</label>
+            <button type="button" onclick="quickCreateTopicForSelect('mfSubjectId','mfTopicId','pdf')" class="text-[10px] font-bold text-indigo-600">+ New Topic</button>
+          </div>
+          <select id="mfTopicId" class="w-full mt-1 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <option value="">General / Uncategorized</option>
+            ${modTopics.map(tp => `<option value="${esc(tp.id)}" ${m.topicId===tp.id?'selected':''}>${esc(tp.name)}</option>`).join('')}
+          </select>
         </div>
       </div>
 
@@ -4318,13 +6157,19 @@ function openMaterialModal(id = null) {
       <div class="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-2">
         <label class="font-bold text-sky-800 dark:text-sky-300">Recommended (₹0 Storage): Google Drive / YouTube / PDF Link</label>
         <input id="mfUrl" value="${esc(m.url||'')}" placeholder="Paste Google Drive 'Anyone with link' URL, YouTube URL, or direct .pdf URL" class="w-full px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-700 bg-white dark:bg-slate-900" />
-        <p class="text-[10px] text-sky-700 dark:text-sky-300">Google Drive share links auto-convert to in-app /preview (zero Google Sign-in for students!).</p>
+        <p class="text-[10px] text-sky-700 dark:text-sky-300">Opens inside the Student App's full-screen PDF.js / Drive preview modal (no forced phone download).</p>
       </div>
 
       <div>
-        <label class="font-semibold text-slate-500">OR Upload Small PDF File directly (≤ 2.5 MB, auto-chunked for Firestore)</label>
-        <input id="mfFile" type="file" accept="application/pdf" class="w-full mt-1 text-xs" />
+        <label class="font-semibold text-slate-500">OR Upload Small PDF File directly (≤ 2.5 MB, warn &gt; 1 MB)</label>
+        <input id="mfFile" type="file" accept="application/pdf" onchange="const f=this.files[0];const w=document.getElementById('mfFileWarn');if(f&&w){w.textContent=f.size>2.5*1024*1024?'⚠️ Too large (>2.5 MB)! Please upload to Google Drive and paste the link above.':f.size>1024*1024?'⚠️ Large file ('+(f.size/1024/1024).toFixed(2)+' MB). Google Drive link is recommended to save Firestore free quota.':'✓ Size OK ('+(f.size/1024).toFixed(0)+' KB)';w.classList.remove('hidden');}" class="w-full mt-1 text-xs" />
+        <p id="mfFileWarn" class="hidden text-[11px] font-semibold mt-1 text-amber-700 dark:text-amber-300"></p>
       </div>
+
+      <label class="flex items-center gap-2 font-semibold p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        <input id="mfAllowDownload" type="checkbox" ${m.allowDownload!==false?'checked':''} />
+        Allow Student Download (uncheck for View-Only PDFs)
+      </label>
 
       <div>
         <label class="font-semibold text-slate-500">Paired PDF Link (optional — for Explanation Videos)</label>
@@ -4376,12 +6221,19 @@ async function saveMaterialForm(ev, existingId) {
     chunkCount = await CloudBridge.pushMaterialChunks(id, base64);
   }
 
+  const subjectId = document.getElementById('mfSubjectId')?.value || '';
+  const topicId = document.getElementById('mfTopicId')?.value || '';
+  const subLabel = document.getElementById('mfSubject').value.trim() || (subjectId ? getSubjectName(subjectId, '') : 'Current Affairs');
+
   const mat = {
     id,
     kind: document.getElementById('mfKind').value,
     branchId: document.getElementById('mfBranch').value,
     title: document.getElementById('mfTitle').value.trim(),
-    subject: document.getElementById('mfSubject').value.trim(),
+    subject: subLabel,
+    subjectId,
+    topicId,
+    allowDownload: !!document.getElementById('mfAllowDownload')?.checked,
     month: existing ? existing.month : new Date().toLocaleString('en-IN', { month: 'long' }),
     year: existing ? existing.year : String(new Date().getFullYear()),
     url: document.getElementById('mfUrl').value.trim(),
@@ -4446,14 +6298,48 @@ function saveNoticeForm(ev) {
 }
 
 // =============================================================================
+// ANDROID BACK BUTTON HANDLER (Capacitor @capacitor/app)
+// =============================================================================
+window.__sslHandleBackButton = function() {
+  if (adminPdfState) { closeAdminPdfViewer(); return 'handled'; }
+  const modalRoot = document.getElementById('modalRoot');
+  if (modalRoot && modalRoot.innerHTML.trim()) { closeModal(); return 'handled'; }
+  if (currentView !== 'overview') {
+    currentView = 'overview';
+    render();
+    return 'handled';
+  }
+  return 'none';
+};
+
+function initCapacitorBackButton() {
+  try {
+    const appPlugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+    if (appPlugin && typeof appPlugin.addListener === 'function') {
+      appPlugin.addListener('backButton', () => {
+        const res = window.__sslHandleBackButton();
+        if (res !== 'handled' && typeof appPlugin.minimizeApp === 'function') {
+          appPlugin.minimizeApp();
+        }
+      });
+    }
+  } catch (e) {}
+}
+
+// =============================================================================
 // BOOT
 // =============================================================================
+if (typeof pdfjsLib !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
 document.documentElement.classList.toggle('dark', !!state.settings.darkMode);
 const _verBadge = document.getElementById('sidebarVersionBadge');
 if (_verBadge) _verBadge.textContent = `SSL Admin • ${APP_VERSION}`;
 mirrorSharedLocalSnapshot();
 render();
 CloudBridge.init();
+initCapacitorBackButton();
+adminCheckForAppUpdate(false);
 </script>
 </body>
 </html>

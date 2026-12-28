@@ -149,9 +149,9 @@ public class MainActivity extends BridgeActivity {
                 }
                 WebView webView = getBridge().getWebView();
                 webView.evaluateJavascript(
-                    "(function(){var m=document.querySelector('#modalRoot .fixed');if(m&&typeof closeModal==='function'){closeModal();return 'closed';}return 'none';})()",
+                    "(function(){try{if(typeof window.__sslHandleBackButton==='function'){var r=window.__sslHandleBackButton();if(r==='handled')return 'handled';}}catch(e){}var m=document.querySelector('#modalRoot .fixed');if(m&&typeof closeModal==='function'){closeModal();return 'closed';}return 'none';})()",
                     result -> {
-                        if (result != null && result.contains("closed")) {
+                        if (result != null && (result.contains("handled") || result.contains("closed"))) {
                             return;
                         }
                         if (webView.canGoBack()) {

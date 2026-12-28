@@ -5,9 +5,11 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'version.json'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apks:
@@ -185,3 +187,59 @@ jobs:
           path: build-output/Super-Study-Student.apk
           if-no-files-found: error
           retention-days: 30
+
+      # ------------------------------------------------------------------
+      # 5. Generate version.json & publish signed APKs to GitHub Releases
+      # ------------------------------------------------------------------
+      - name: Generate version.json & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${APP_VERSION_NAME}"
+          REPO="${GITHUB_REPOSITORY}"
+          UPDATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          NOTES="$(git log -1 --pretty=%s | head -c 160)"
+          VERSION_NAME="$APP_VERSION_NAME" VERSION_CODE="$APP_VERSION_CODE" UPDATED_AT="$UPDATED_AT" TAG="$TAG" REPO="$REPO" NOTES="$NOTES" node -e '
+            const fs = require("fs");
+            const data = {
+              versionName: process.env.VERSION_NAME,
+              versionCode: Number(process.env.VERSION_CODE),
+              updatedAt: process.env.UPDATED_AT,
+              notes: process.env.NOTES || "",
+              adminApkUrl: `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/Super-Study-Admin.apk`,
+              studentApkUrl: `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/Super-Study-Student.apk`
+            };
+            fs.writeFileSync("build-output/version.json", JSON.stringify(data, null, 2) + "\n");
+          '
+          cat build-output/version.json
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              build-output/Super-Study-Admin.apk \
+              build-output/Super-Study-Student.apk \
+              build-output/version.json \
+              --clobber
+          else
+            gh release create "$TAG" \
+              build-output/Super-Study-Admin.apk \
+              build-output/Super-Study-Student.apk \
+              build-output/version.json \
+              --title "Super Study Library ${TAG}" \
+              --notes "Automated signed Android release ${TAG} (versionCode ${APP_VERSION_CODE}). ${NOTES}" \
+              --latest
+          fi
+
+      - name: Update version.json on main for GitHub Pages (loop-free)
+        run: |
+          set -euo pipefail
+          cp build-output/version.json version.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          if git diff --cached --quiet; then
+            echo "version.json unchanged."
+            exit 0
+          fi
+          git commit -m "chore: publish version.json for v${APP_VERSION_NAME} [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
