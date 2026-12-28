@@ -49,6 +49,7 @@
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
     .animate-in { animation: fadeIn 0.2s ease-out; }
+    .eye-comfort-surface { background: #141923 !important; color: #e2e8f0 !important; border-color: #293548 !important; }
     .eye-comfort-canvas canvas { filter: invert(0.88) hue-rotate(180deg) brightness(0.92) contrast(0.92); }
     @media print {
       .no-print { display: none !important; }
@@ -1746,14 +1747,15 @@ function kpiCard(label, value, sub, icon, color) {
     indigo: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400',
     emerald: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
     violet: 'bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400',
-    rose: 'bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400'
+    rose: 'bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400',
+    amber: 'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400'
   };
   return `
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex items-start justify-between gap-2">
       <div class="min-w-0">
         <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">${esc(label)}</p>
         <p class="text-xl sm:text-2xl font-extrabold mt-1 truncate">${esc(value)}</p>
-        <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">${esc(sub)}</p>
+        <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">${esc(sub)}</p>
       </div>
       <div class="p-2.5 rounded-xl shrink-0 ${colors[color] || colors.indigo}"><i data-lucide="${icon}" class="w-5 h-5"></i></div>
     </div>
@@ -3827,8 +3829,10 @@ function closeAdminPdfViewer() {
 function toggleAdminEyeComfort() {
   adminEyeComfort = !adminEyeComfort;
   const shell = document.getElementById('adminPdfShell');
+  const bodyEl = document.getElementById('adminPdfBody');
   const btn = document.getElementById('adminPdfEyeBtn');
   if (shell) shell.classList.toggle('eye-comfort-surface', adminEyeComfort);
+  if (bodyEl) bodyEl.classList.toggle('eye-comfort-canvas', adminEyeComfort);
   if (btn) btn.className = `px-2 py-1 rounded-lg text-[11px] font-bold ${adminEyeComfort ? 'bg-amber-400 text-slate-900' : 'bg-white/15 text-white'}`;
 }
 
@@ -3903,7 +3907,7 @@ async function previewMaterial(id) {
         <button onclick="zoomAdminPdf('fit')" class="px-2 py-1 rounded-lg bg-white/15 font-bold">Fit</button>
         <button onclick="zoomAdminPdf('+')" class="px-2 py-1 rounded-lg bg-white/15 font-bold">+</button>
       </div>
-      <div id="adminPdfBody" class="flex-1 overflow-auto flex flex-col items-center justify-center p-3">
+      <div id="adminPdfBody" class="flex-1 overflow-auto flex flex-col items-center justify-center p-3 ${adminEyeComfort ? 'eye-comfort-canvas' : ''}">
         <p class="text-xs text-slate-300 animate-pulse">Loading PDF preview...</p>
       </div>
     </div>`;
@@ -3920,7 +3924,7 @@ async function previewMaterial(id) {
         const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
         adminPdfState.pdfDoc = doc; adminPdfState.numPages = doc.numPages; adminPdfState.page = 1;
         ctrlEl.classList.remove('hidden');
-        bodyEl.className = 'flex-1 overflow-auto flex justify-center items-start p-3';
+        bodyEl.className = `flex-1 overflow-auto flex justify-center items-start p-3 ${adminEyeComfort ? 'eye-comfort-canvas' : ''}`;
         bodyEl.innerHTML = `<canvas id="adminPdfCanvas" class="pdf-page-canvas rounded-lg shadow-2xl bg-white max-w-full"></canvas>`;
         await renderAdminPdfPage();
         return;
@@ -3944,7 +3948,7 @@ async function previewMaterial(id) {
       const doc = await pdfjsLib.getDocument({ url: m.url }).promise;
       adminPdfState.pdfDoc = doc; adminPdfState.numPages = doc.numPages; adminPdfState.page = 1;
       ctrlEl.classList.remove('hidden');
-      bodyEl.className = 'flex-1 overflow-auto flex justify-center items-start p-3';
+      bodyEl.className = `flex-1 overflow-auto flex justify-center items-start p-3 ${adminEyeComfort ? 'eye-comfort-canvas' : ''}`;
       bodyEl.innerHTML = `<canvas id="adminPdfCanvas" class="pdf-page-canvas rounded-lg shadow-2xl bg-white max-w-full"></canvas>`;
       await renderAdminPdfPage();
       return;
